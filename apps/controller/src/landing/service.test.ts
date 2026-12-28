@@ -53,7 +53,7 @@ test('a project with no saved rules lands nothing', { timeout }, async (t) => {
   assert.equal(start.reason, 'landing-off');
 });
 
-test('branch: the change lands on a local branch and nothing leaves the computer', {
+test('branch: the change lands locally without a push or a GitHub call', {
   timeout,
 }, async (t) => {
   const w = await landingWorld(t, { builder: CHANGE, policy: { level: 'branch' } });

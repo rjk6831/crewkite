@@ -63,7 +63,7 @@ The Decision says no tool writes. [Proposed ADR 0091](0091-run-the-nights-progra
 
 ## Amendment, 2026-12-26
 
-The amendment above keeps Google turns under the thread's permission policy. That holds only for what the agent asks. Its own settings can allow a command, an edit or a tool with no question, and it runs the hooks and starts the servers it finds in four folders at the top of the copy.
+The October amendment keeps Google turns under the thread's permission policy. That holds only for what the agent asks. Its own settings can allow a command, an edit or a tool with no question, and it runs the hooks and starts the servers it finds in four folders at the top of the copy.
 
 I decided four things:
 

@@ -9,10 +9,12 @@ I tested it against throwaway repositories with a scripted model and a pretend G
 | Level | What happens on its own | What stays yours |
 |-------|-------------------------|------------------|
 | Off | Nothing. | Everything. |
-| Accept to a branch | A change that meets the rules goes to a new local branch. Nothing leaves this computer. | Push and merge. |
+| Accept to a branch | Landing creates a local branch. It does not push the branch or open a pull request. | Push and merge. |
 | Open a pull request | The branch is pushed and a pull request opens. | The merge. |
 | Merge | The pull request merges once GitHub's required checks pass. | Undo, and anything that is held. |
 | Merge and deploy | After the merge and its checks, CrewKite starts the GitHub workflow you name. | The same. |
+
+A local branch limits what Landing publishes. A review can still send code to the provider you choose, and a check can send what it reads to a site you allow.
 
 ## One approval, before the work
 

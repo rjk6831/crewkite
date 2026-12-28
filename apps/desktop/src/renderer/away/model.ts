@@ -77,9 +77,9 @@ export function typedSites(text: string): { sites: string[] } | { problem: strin
 /** Where the project's checks and the commands of three providers run in this time away. */
 export function sandboxLine({ sandbox }: AwayRecord): string {
   if (!sandbox)
-    return "The project's checks run outside the sandbox. Anthropic, Google and Local run no commands.";
+    return 'Where Landing is on, checks stay in the sandbox. Other projects run checks outside the sandbox. Anthropic, Google and Local run no commands.';
   const { sites } = sandbox;
-  return `The project's checks and the commands of Anthropic, Google and Local run in the sandbox and reach ${sites.length ? sites.join(', ') : 'no site'}.`;
+  return `Checks run in the sandbox. Landing can add sites for project checks. On macOS, local services stay reachable. Commands from Anthropic, Google and Local run in the sandbox and reach ${sites.length ? sites.join(', ') : 'no site'}.`;
 }
 
 /** The next time the clock shows `time`, written as 07:30, or null when it is no time. */

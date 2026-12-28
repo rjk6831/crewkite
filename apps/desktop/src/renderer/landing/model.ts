@@ -30,7 +30,7 @@ export const LEVELS: readonly { id: LandingLevel; label: string; says: string }[
   {
     id: 'branch',
     label: 'Accept to a branch',
-    says: 'A change that meets the rules goes to a new local branch. Nothing leaves this computer.',
+    says: 'Landing creates a local branch and stops before the push. Reviews and checks can still send data.',
   },
   {
     id: 'pull-request',
@@ -352,5 +352,5 @@ export function confirmation(policy: LandingPolicy): string | null {
     ? ` Your ${mine.join(' and your ')} ${mine.at(-1) === 'hooks' ? 'run' : 'runs'} as you, outside that sandbox.`
     : '';
   const once = `This one approval covers every merge${policy.level === 'deploy' ? ' and deploy' : ''} inside the rules below, until you quit CrewKite. What the rules hold still waits for you.`;
-  return `${once} Changes a model wrote go into ${policy.base} on ${where} with your GitHub account, and no person reads them first.${then} These rules, the review and the checks GitHub requires on ${policy.base} are what stands in between. Your own checks run that code in a sandbox, away from your files and sign-ins.${outside}`;
+  return `${once} Changes a model wrote go into ${policy.base} on ${where} with your GitHub account, and no person reads them first.${then} Each change must pass your rules, review and the checks GitHub requires on ${policy.base}. Checks can send code to sites you allow here or in Away. On macOS they can reach local services too. Your own checks run that code in a sandbox, away from your files and sign-ins.${outside}`;
 }

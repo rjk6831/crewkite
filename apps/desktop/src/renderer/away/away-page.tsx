@@ -262,8 +262,14 @@ function LeaveCard({
               </label>
             ) : (
               <p>
-                Outside it, a check can read your files and reach the internet, as it does in the
-                day. Anthropic, Google and Local then edit files and run no commands.
+                Where Landing is on, checks stay in the sandbox. In other projects, checks can read
+                your files and reach the internet. Anthropic, Google and Local run no commands.
+              </p>
+            )}
+            {sandbox && (
+              <p>
+                Project checks also use the sites allowed in Landing. On macOS, local services stay
+                reachable.
               </p>
             )}
           </fieldset>

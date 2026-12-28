@@ -402,7 +402,7 @@ function RulesForm({
           {area(
             'sites',
             'Sites the checks reach',
-            'While landing is on, every check of this project runs in a sandbox. It sees the copy and the tools, and none of your files or sign-ins. It reaches only the sites here, one per line. What a check can read it can also send there.',
+            'List one site per line. Checks run in a sandbox and can send what they read to these sites. While you are away, checks can also reach the sites on your Away list. On macOS, local services stay reachable.',
             'registry.npmjs.org',
           )}
           {area(

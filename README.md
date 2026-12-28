@@ -166,8 +166,10 @@ Turn on [Captain](docs/adr/0088-captain-answers-from-a-board-and-waits-for-a-cli
 |----------|--------------------|
 | OpenAI | Edits files, and runs commands you allow inside its client's own sandbox, with no network |
 | Anthropic and Local | Edit files and run commands you allow in CrewKite's sandbox |
-| Google | The same, and its client starts under rules of CrewKite |
-| Grok | Edits files under rules of CrewKite. It runs no commands yet |
+| Google | Edits files. Allowed commands run in CrewKite's sandbox. This needs `agy` 1.6.4 or later. The fallback client that Connect installs cannot take turns while you are away. |
+| Grok | Edits files under CrewKite's rules with Grok Build 1.0.60 or later. It runs no commands yet. |
+
+I tested both clients at night with a simulated model. [Some settings](docs/away.md#google-and-grok-under-rules-of-crewkite) can still keep a client from starting. A Google API connection does not use the client.
 
 The project's checks run in CrewKite's sandbox too. Your site list limits which external sites those checks and commands can reach. On macOS they can also reach local services. The provider clients themselves run outside the sandbox.
 
