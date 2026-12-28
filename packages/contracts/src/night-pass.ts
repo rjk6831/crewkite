@@ -12,6 +12,8 @@ const name = z.string().max(200);
 
 export const MAX_PASS_PROJECTS = 20;
 export const MAX_PASS_LOOPS = 50;
+/** A base branch, " of " and the full host/owner/repository, all ASCII. */
+export const MAX_PASS_DESTINATION = 200 + 4 + 253 + 1 + 100 + 1 + 100;
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 /** A loop with the exact version the person saw. A loop saved again since is another one. */
@@ -55,7 +57,7 @@ export const NightPassChoiceSchema = z.strictObject({
   name,
   level: LandingLevelSchema,
   /** Where its changes go, such as `main of acme/shop`. */
-  into: name,
+  into: z.string().max(MAX_PASS_DESTINATION),
   rules: NightPassProjectSchema.shape.rules,
   /** Why it cannot be covered now, or null. */
   held: z.string().max(300).nullable(),

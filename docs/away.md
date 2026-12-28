@@ -97,6 +97,8 @@ The record holds the last time away. It keeps up to 100 changes, 100 threads and
 
 The changes come from [Landing's own record](landing.md#the-record) and stay as they were when I came back. An Undo in the morning does not rewrite the night. When I remove a project, its changes and pauses go with it. The record of the pass and the thread events can still name it.
 
+The report names the first 20 projects I approved while away. If I open another pass and add more projects, the report says it left some out. A project keeps the name it had in the pass, even when I remove a different project with the same folder name.
+
 A [webhook](preview.md) still posts when a thread finishes, fails or stops, so I can hear about it before I am back.
 
 ## What it cannot do

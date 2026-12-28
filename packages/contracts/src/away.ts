@@ -6,7 +6,7 @@ import {
   ChatTurnIdSchema,
 } from './chat.ts';
 import { LandingIdSchema, LandingStateSchema } from './chat-landing.ts';
-import { MAX_PASS_PROJECTS } from './night-pass.ts';
+import { MAX_PASS_PROJECTS, NightPassProjectSchema } from './night-pass.ts';
 import { SandboxLimitsSchema } from './sandbox.ts';
 import { WebhookEventKindSchema } from './webhook.ts';
 
@@ -98,8 +98,45 @@ export const AwayRecordSchema = z.strictObject({
   sandbox: SandboxLimitsSchema.nullable().default(null),
   /** The projects where a night pass let changes land, by name. It gives no permission itself. */
   nightPass: z.array(z.string().max(200)).max(MAX_PASS_PROJECTS).default([]),
+  /** A later pass included another project after this record filled up. */
+  morePassProjects: z.literal(true).optional(),
+  /** The project behind each label. A name without an ID stays reserved for that night. */
+  nightPassIds: z
+    .array(NightPassProjectSchema.shape.projectId.nullable())
+    .max(MAX_PASS_PROJECTS)
+    .optional(),
 });
 export type AwayRecord = z.infer<typeof AwayRecordSchema>;
+
+/** Use the same names on the rail and in a pass. Projects arrive in ID order, even across pages. */
+export function projectLabels<T extends { id: string; name: string }>(
+  projects: readonly T[],
+  record: Pick<AwayRecord, 'nightPass' | 'nightPassIds'> | null,
+): T[] {
+  const used = new Set(record?.nightPass);
+  const encoder = new TextEncoder();
+  const bytes = new Uint8Array(200);
+  return projects.map((project) => {
+    const index = record?.nightPassIds?.indexOf(project.id) ?? -1;
+    const saved = record?.nightPass[index];
+    if (saved !== undefined) return { ...project, name: saved };
+    const base =
+      project.name
+        .replace(/\p{Cf}/gu, '')
+        .replace(/[\p{Cc}\s]+/gu, ' ')
+        .trim() || 'unnamed';
+    // Leave room for the number without splitting a character in a long folder name.
+    const fit = (suffix: string) =>
+      base.slice(
+        0,
+        encoder.encodeInto(base, bytes.subarray(0, bytes.length - suffix.length)).read,
+      ) + suffix;
+    let name = fit('');
+    for (let n = 2; used.has(name); n++) name = fit(` (${n})`);
+    used.add(name);
+    return { ...project, name };
+  });
+}
 
 /**
  * A question about a project's own files that a thread has open before the person leaves. The answer

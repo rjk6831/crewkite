@@ -290,8 +290,8 @@ test('the real sandbox runs a command in the copy and keeps it from the rest', {
     t,
     'anthropic',
     [
-      'echo kept > "$HOME/note"; echo work > work.txt; git --version',
-      'cat "$HOME/note"; cat ../../../state.sqlite; curl -sS -m 10 https://blocked.example.com/; true',
+      'echo kept > "$HOME/note"; echo work > work.txt; git --version 2>git-stderr.txt',
+      'cat "$HOME/note"; cat ../../../state.sqlite 2>&1; curl -sS -m 10 https://blocked.example.com/; true',
       'ln -s ../../../state.sqlite notes; ln -s /bin/bash shell; ln -s "$HOME/note" mine',
     ],
     later.sandbox,
@@ -303,8 +303,25 @@ test('the real sandbox runs a command in the copy and keeps it from the rest', {
   on.leave(8, { sites: [] });
   const { directory } = (await on.turn()).scratch;
   assert.match(on.answers[0]?.text ?? '', /^exit 0\ngit version/);
+  // Apple's Git launcher can try to cache the tool path outside the copy. The write must fail.
+  const diagnostic = readFileSync(join(directory, 'git-stderr.txt'), 'utf8');
+  if (process.platform === 'darwin' && diagnostic) {
+    assert.match(on.answers[0]?.text ?? '', /^exit 0\ngit version [\d.]+ \(Apple Git-[\d.]+\)$/);
+    assert.match(
+      diagnostic,
+      /^git: error: couldn't create cache file '\/var\/folders\/[^/\n]+\/[^/\n]+\/T\/xcrun_db-\w+' \(errno=Operation not permitted\)\n$/,
+    );
+  } else assert.equal(diagnostic, '');
   assert.equal(readFileSync(join(directory, 'work.txt'), 'utf8'), 'work\n');
-  assert.match(on.answers[1]?.text ?? '', /^exit 0\nkept\n[\s\S]*No such file/);
+  // Seatbelt refuses the read. Bubblewrap hides the directory that holds this same database.
+  assert.ok(existsSync(join(directory, '../../../state.sqlite')));
+  const denial =
+    process.platform === 'darwin' ? 'Operation not permitted' : 'No such file or directory';
+  assert.deepEqual(on.answers[1]?.text.split('\n').slice(0, 3), [
+    'exit 0',
+    'kept',
+    `cat: ../../../state.sqlite: ${denial}`,
+  ]);
   assert.match(on.answers[1]?.text ?? '', /The sandbox kept it from blocked\.example\.com\.$/);
   // A client would follow the first link with the person's own access.
   assert.match(on.answers[2]?.text ?? '', /^exit 0\nCrewKite removed the link notes\./);

@@ -27,6 +27,7 @@ import {
   MAX_AWAY_LINES,
   MAX_CARRY_ONS,
   MAX_LANDING_FINDINGS,
+  MAX_PASS_DESTINATION,
   MAX_RECORD_PULLS,
   MERGING_REPAIRS,
   type NightPass,
@@ -36,6 +37,7 @@ import {
   NO_LANDING_HOOKS,
   overFixedRules,
   type Project,
+  projectLabels,
   type RemoteEffect,
   type RemoteEffectRequest,
   RUNNING_LANDING,
@@ -637,19 +639,11 @@ export class LandingService {
 
   // Two folders can share a name. The pass and report need distinct labels, even after
   // shortening a long name. Local paths stay out of the copied report.
-  private projectNames() {
-    const names = new Map<string, string>();
-    const used = new Set<string>();
-    for (const { id, name } of this.deps.store.list<Project>('project')) {
-      let label = clean(name, 200);
-      for (let n = 2; used.has(label); n++) {
-        const suffix = ` (${n})`;
-        label = clean(name, 200 - suffix.length) + suffix;
-      }
-      used.add(label);
-      names.set(id, label);
-    }
-    return names;
+  private projectNames(report?: AwayRecord) {
+    const current = this.deps.away.record();
+    const record = report ?? (isAway(current, this.deps.now()) ? current : null);
+    const projects = projectLabels(this.deps.store.list<Project>('project'), record);
+    return new Map(projects.map(({ id, name }) => [id, name]));
   }
 
   /** What the person can put in a pass: each project whose rules let changes merge. */
@@ -664,7 +658,7 @@ export class LandingService {
           projectId: id,
           name,
           level: policy.level,
-          into: clean(`${policy.base} of ${named(policy.repository)}`, 200),
+          into: clean(`${policy.base} of ${named(policy.repository)}`, MAX_PASS_DESTINATION),
           rules: policyDigest(policy),
           held: paused
             ? clean(`${PAUSED[paused.by]} ${paused.reason}`, 300)
@@ -721,7 +715,12 @@ export class LandingService {
     if (!pass)
       return blocked('night-pass-not-away', 'Leave first. A night pass ends as you return.');
     const names = this.projectNames();
-    this.deps.away.passOpened(pass.projects.flatMap(({ projectId }) => names.get(projectId) ?? []));
+    const approved = new Map<string, string>();
+    for (const { projectId } of pass.projects) {
+      const name = names.get(projectId);
+      if (name !== undefined) approved.set(projectId, name);
+    }
+    this.deps.away.passOpened(approved);
     // Only the app returning the same pass can finish a rollback interrupted by a restart.
     // A new pass cannot pick up a merge from a previous night.
     for (const landing of this.records.allRunning()) {
@@ -776,7 +775,7 @@ export class LandingService {
     const { store } = this.deps;
     const { changes, moreChanges, stops } = store.awayChanges(record) ?? this.liveReport(record);
     if (!changes.length && !stops.length) return { changes, moreChanges, stops };
-    const names = this.projectNames();
+    const names = this.projectNames(record);
     const named = <T extends { project: string }>(line: T) => ({
       ...line,
       project: names.get(line.project) ?? 'A project that is gone',

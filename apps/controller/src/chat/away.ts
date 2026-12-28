@@ -191,12 +191,20 @@ export class Away {
     });
   }
 
-  /** Keeps the names of the projects where a night pass lets changes land. */
-  passOpened(projects: string[]): void {
-    this.write((record) => ({
-      ...record,
-      nightPass: [...new Set([...record.nightPass, ...projects])].slice(0, MAX_PASS_PROJECTS),
-    }));
+  /** A later pass can add a project. It cannot give a past label to another project. */
+  passOpened(projects: ReadonlyMap<string, string>): void {
+    this.write((record) => {
+      const nightPass = [...record.nightPass];
+      const nightPassIds = nightPass.map((_, i) => record.nightPassIds?.[i] ?? null);
+      for (const [id, name] of projects) {
+        if (nightPassIds.includes(id) || nightPass.includes(name)) continue;
+        if (nightPass.length === MAX_PASS_PROJECTS)
+          return { ...record, nightPass, nightPassIds, morePassProjects: true };
+        nightPass.push(name);
+        nightPassIds.push(id);
+      }
+      return { ...record, nightPass, nightPassIds };
+    });
   }
 
   /** CrewKite started again. */

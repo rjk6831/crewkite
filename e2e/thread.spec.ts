@@ -841,6 +841,40 @@ test('a new thread streams a reply, asks before editing and lists the edited fil
       await expect(threadRow).toBeVisible();
     });
 
+    await test.step('two folders with one name stay distinct across Settings', async () => {
+      mkdirSync(join(home, 'second'));
+      const other = folder(join('second', 'picked-shop'));
+      await application?.evaluate(({ dialog }, path) => {
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+      }, other);
+      const button = (name: string) => page.getByRole('button', { name, exact: true });
+      const selected = page.locator('.project-name[aria-current="true"] .project-title');
+      await button('Add project').click();
+      await expect(selected).toHaveText('picked-shop (2)');
+      await button('New thread in picked-shop').click();
+      await expect(selected).toHaveText('picked-shop');
+      await button('Add project').click();
+      await expect(selected).toHaveText('picked-shop (2)');
+
+      await button('Settings').click();
+      await page.getByRole('tab', { name: 'Project', exact: true }).click();
+      await page.getByRole('tab', { name: 'Landing', exact: true }).click();
+      const pick = page.getByRole('combobox', { name: 'Project', exact: true });
+      await pick.click();
+      await expect(page.getByRole('option', { name: 'picked-shop', exact: true })).toBeVisible();
+      await page.getByRole('option', { name: 'picked-shop (2)', exact: true }).click();
+      await expect(pick).toHaveText('picked-shop (2)');
+
+      await page.getByRole('tab', { name: 'App', exact: true }).click();
+      await page.getByRole('tab', { name: 'Captain', exact: true }).click();
+      const second = page.getByRole('switch', { name: 'picked-shop (2)', exact: true });
+      await expect(second).toBeChecked();
+      await second.click();
+      await expect(second).not.toBeChecked();
+      await expect(page.getByRole('switch', { name: 'picked-shop', exact: true })).toBeChecked();
+      await button('Back to threads').click();
+    });
+
     const threadFolders = () =>
       readdirSync(join(home, 'chat')).filter((name) => name.startsWith('tsk_')).length;
     await test.step('delete goes through a held change and takes the hold with it', async () => {

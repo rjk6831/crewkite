@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { type TestContext, test } from 'node:test';
 import type { AwayRecord, ChatCrew, NightPassProject } from '@crewkite/contracts';
-import { DEFAULT_LANDING_POLICY } from '@crewkite/contracts';
+import { DEFAULT_LANDING_POLICY, NightPassChoiceSchema } from '@crewkite/contracts';
 import { awayFor, recipeRun } from '../chat/service-test-support.ts';
 import { landingWorld, pick, SUM, writes } from './landing-test-support.ts';
 import { NightPasses } from './night-pass.ts';
@@ -166,6 +166,15 @@ test('work that is cut off again and again waits for the person after three time
   assert.equal(w.hub().pulls[0]?.state, 'open');
 });
 
+test('a long base branch leaves the repository visible in the night pass', {
+  timeout,
+}, async (t) => {
+  const base = 'a'.repeat(200);
+  const night = await atNight(t, { policy: { base } });
+  const choice = NightPassChoiceSchema.parse(read(night).choices[0]);
+  assert.equal(choice.into, `${base} of crew-kite/demo-shop`);
+});
+
 test('two projects with one name keep both stops in the report', { timeout }, async (t) => {
   const { w, away } = await atNight(t);
   const other = { ...w.project, id: `prj_${'3'.repeat(26)}` };
@@ -188,6 +197,54 @@ test('two projects with one name keep both stops in the report', { timeout }, as
   );
   assert.notEqual(report.stops[0].project, report.stops[1].project);
   for (const { project } of report.stops) assert.match(project, /^demo-shop/);
+});
+
+test('a removed project leaves its pass label apart from the next project with that name', {
+  timeout,
+}, async (t) => {
+  const night = await atNight(t);
+  const { w, away, open } = night;
+  const first = { ...w.project, id: `prj_${'0'.repeat(26)}` };
+  const { policy } = w.landing().records.policy(w.project.id);
+  w.store.transaction(() => {
+    w.store.put('project', first.id, 0, first);
+    w.landing().records.putPolicy(first.id, policy, w.now());
+  });
+  const pass = open({ projectId: first.id });
+  assert.equal(pass.outcome, 'applied', pass.next);
+  assert.deepEqual(away.away.record()?.nightPass, ['demo-shop']);
+  const stop = { project: w.project.id, at: w.now(), reason: 'The base check failed.' };
+  away.back();
+  const record = away.away.record();
+  assert.ok(record);
+  w.store.transaction(() => {
+    w.store.setAway(record, { changes: [], moreChanges: 0, stops: [stop] });
+    assert.equal(w.store.removeProject(first.id), true);
+  });
+  await w.restart();
+  const saved = away.away.record();
+  assert.deepEqual(saved?.nightPass, ['demo-shop']);
+  assert.deepEqual(saved?.nightPassIds, [first.id]);
+  assert.deepEqual(w.landing().report(saved).stops, [{ ...stop, project: 'demo-shop (2)' }]);
+  // The next pass has its own names, from the picker through the native question.
+  assert.equal(read(night).choices[0]?.name, 'demo-shop');
+  away.leave(8, { sites: [] });
+  assert.equal(read(night).choices[0]?.name, 'demo-shop');
+});
+
+test('a second pass reports when its project cannot fit in the record', { timeout }, async (t) => {
+  const { away, w } = await atNight(t);
+  const entries = new Map<string, string>();
+  for (let i = 0; i < 20; i++) entries.set(`prj_${String(i).padStart(26, '0')}`, `shop ${i}`);
+  away.away.passOpened(entries);
+  away.away.passOpened(entries);
+  assert.equal(away.away.record()?.morePassProjects, undefined);
+  away.away.passOpened(new Map([[w.project.id, w.project.name]]));
+  away.back();
+  await w.restart();
+  const kept = away.away.record();
+  assert.equal(kept?.morePassProjects, true);
+  assert.deepEqual(kept?.nightPass, [...entries.values()]);
 });
 
 test('a pass confirmed after a second departure needs approval for that time away', {

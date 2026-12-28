@@ -87,7 +87,7 @@ export function RecordCard({
         </button>
       </div>
       {!active && record.nightPass.length > 0 && (
-        <p className="aw-asks">{passedLine(record.nightPass)}</p>
+        <p className="aw-asks">{passedLine(record.nightPass, record.morePassProjects)}</p>
       )}
       {projects.map(({ project, stop, changes }) => (
         <Part key={project} title={`Changes in ${project}`}>

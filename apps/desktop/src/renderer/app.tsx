@@ -1,4 +1,4 @@
-import { ProjectSchema, type TaskPage, type TaskSummary } from '@crewkite/contracts';
+import { ProjectSchema, projectLabels, type TaskPage, type TaskSummary } from '@crewkite/contracts';
 import {
   AlertTriangle,
   ArrowRight,
@@ -755,6 +755,11 @@ export function App() {
         ? designGuard.current(go)
         : go();
   const leave = useAway(workspace.source, connection === 'connected');
+  const activeRecord = leave.read?.active ? leave.read.record : null;
+  const projectChoices = useMemo(
+    () => projectLabels(projects, activeRecord),
+    [projects, activeRecord],
+  );
   const [awaySeen, setAwaySeen] = useState(() => readPreference(AWAY_SEEN_KEY));
   const closeAwaySummary = (since: string) => {
     setAwaySeen(since);
@@ -1094,7 +1099,7 @@ export function App() {
               </button>
             )}
           </div>
-          {projects.map((project) => {
+          {projectChoices.map((project) => {
             const open = !folded.has(project.id);
             return (
               <div key={project.id} className="project-group">
@@ -1417,7 +1422,7 @@ export function App() {
               draftState={draft}
               source={threadSource}
               createTask={workspace.command}
-              projects={projects}
+              projects={projectChoices}
               projectId={newThread}
               onProject={setNewThread}
               onCreated={openThread}
@@ -1549,6 +1554,7 @@ export function App() {
         ) : page === 'settings' ? (
           <SettingsPage
             workspace={workspace}
+            projectChoices={projectChoices}
             header={header}
             theme={themeMode}
             onTheme={setThemeMode}

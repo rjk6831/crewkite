@@ -106,7 +106,7 @@ export function reportText(
       ],
     ],
   ];
-  const passed = passedLine(record.nightPass);
+  const passed = passedLine(record.nightPass, record.morePassProjects);
   return [
     `CrewKite, ${span(record)}\n${sentence(summary(record, changes))}${passed ? ` ${passed}` : ''}`,
     ...parts.flatMap(([title, lines]) => (lines.length ? [`${title}\n${lines.join('\n')}`] : [])),

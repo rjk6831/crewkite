@@ -6,7 +6,7 @@ import {
   OpenNightPassPayloadSchema,
 } from '@crewkite/contracts';
 import { shortTime } from '../format-time.ts';
-import { type AwaySource, clock, send } from './model.ts';
+import { type AwaySource, clock, send, some } from './model.ts';
 
 /** Keep the rules and loop versions the person saw when they checked each box. */
 export type Picks = Record<string, NightPassProject>;
@@ -70,16 +70,37 @@ export const loopLine = ({ name, next }: NightPassChoice['loops'][number]): stri
 const list = (names: string[]) =>
   names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
 
-/** The pass that is open, in one sentence, or null. */
+/** A project drops out of the choices when its rules stop allowing merges. The pass keeps its ID. */
 export function passLine({ pass, choices }: NightPassRead): string | null {
   if (!pass) return null;
-  const names = pass.projects.map(
-    ({ projectId }) =>
-      choices.find((choice) => choice.projectId === projectId)?.name ?? 'a project that is gone',
-  );
-  return `A night pass lets changes land in ${list(names)} until ${clock(pass.until)}.`;
+  const names: string[] = [];
+  const changed: string[] = [];
+  const held: string[] = [];
+  let missing = 0;
+  for (const { projectId, rules } of pass.projects) {
+    const choice = choices.find((entry) => entry.projectId === projectId);
+    if (!choice) missing++;
+    else if (choice.rules !== rules) changed.push(choice.name);
+    else if (choice.held) held.push(choice.name);
+    else names.push(choice.name);
+  }
+  const until = clock(pass.until);
+  const lines = [
+    names.length
+      ? `A night pass lets changes land in ${list(names)} until ${until}.`
+      : `A night pass is open until ${until}.`,
+  ];
+  if (changed.length)
+    lines.push(`The rules changed in ${list(changed)}. This pass no longer applies there.`);
+  if (held.length) lines.push(`Landing is on hold in ${list(held)}.`);
+  if (missing)
+    lines.push(`The pass names ${some(missing, 'project')} no longer listed for merging.`);
+  return lines.join(' ');
 }
 
 /** What a pass did in the time away that is over, or null. */
-export const passedLine = (names: string[]): string | null =>
-  names.length ? `A night pass let changes land in ${list(names)}.` : null;
+export function passedLine(names: string[], more = false): string | null {
+  if (!names.length) return null;
+  const line = `A night pass let changes land in ${list(names)}.`;
+  return more ? `${line} The report leaves out further projects.` : line;
+}

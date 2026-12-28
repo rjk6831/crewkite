@@ -152,7 +152,7 @@ The computer stays awake while a thread runs or a loop is due, and the app start
 
 ### Try the 1.3.0 candidate
 
-The candidate includes the work I planned for 1.2. It changes the database. [Back up the state folder](docs/preview.md#upgrade-from-114) before trying it. The [public packages](#install) are still at 1.1.4.
+The candidate includes the work I planned for 1.2. It changes the database. [Back up the folders your build uses](docs/preview.md#upgrade-from-114) before trying it. The [public packages](#install) are still at 1.1.4.
 
 In Settings > Project > [Landing](docs/landing.md), choose where a finished change stops. Start with a local branch or a pull request. An automatic merge also needs a scanner, an independent review and at least one check required on the base branch. Landing starts off. The tests use a simulated GitHub.
 
@@ -165,11 +165,13 @@ Turn on [Captain](docs/adr/0088-captain-answers-from-a-board-and-waits-for-a-cli
 | Provider | While you are away |
 |----------|--------------------|
 | OpenAI | Edits files, and runs commands you allow inside its client's own sandbox, with no network |
-| Anthropic and Local | Edit files, and run commands you allow in CrewKite's sandbox, which reaches only the sites you list |
+| Anthropic and Local | Edit files and run commands you allow in CrewKite's sandbox |
 | Google | The same, and its client starts under rules of CrewKite |
 | Grok | Edits files under rules of CrewKite. It runs no commands yet |
 
-The project's checks run in CrewKite's sandbox too. If you leave without it, Anthropic, Google and Local run no commands. Checks run as they do by day. In projects with Landing on, checks stay in the sandbox even then. [Leaving threads running](docs/away.md) covers the limits.
+The project's checks run in CrewKite's sandbox too. Your site list limits which external sites those checks and commands can reach. On macOS they can also reach local services. The provider clients themselves run outside the sandbox.
+
+If you leave without CrewKite's sandbox, Anthropic, Google and Local run no commands. Checks run as they do by day. In projects with Landing on, checks stay in the sandbox even then. [Leaving threads running](docs/away.md) covers the limits.
 
 ### Use a local model
 
@@ -287,7 +289,7 @@ CrewKite checks for a newer release once a day and links to its download page. Y
 1. Install Node 24.22.0 and pnpm 12.11.2.
 2. Run `pnpm install`, then `pnpm desktop:install` to download the Electron binary.
 3. Run `pnpm demo` to explore the sample project and its scripted tasks without an account. A chat thread needs a connected provider.
-4. Run `pnpm desktop` to use your own clients.
+4. Before you run `pnpm desktop` to use your own clients, [back up your source data](docs/preview.md#upgrade-from-114). By default it uses `~/.crewkite` and `~/.crewkite-desktop`. The installed app keeps its data elsewhere.
 
 [Contributing](CONTRIBUTING.md) covers the checks and the commit rules.
 

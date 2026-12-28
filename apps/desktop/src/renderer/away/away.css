@@ -90,6 +90,7 @@
 }
 .aw-choice {
   display: grid;
+  overflow-wrap: anywhere;
   justify-items: start;
   gap: var(--space-2);
 }
