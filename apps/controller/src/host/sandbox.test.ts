@@ -174,7 +174,28 @@ test('a program in the sandbox keeps to its copy, its tools and the sites it was
   timeout: 60_000,
 }, async (t) => {
   const on = computer(t);
-  assert.equal(await on.sandbox.problem(), null);
+  const problem = await on.sandbox.problem();
+  if (problem && platform === 'linux') {
+    // The runner can start Bubblewrap and still fail to start a command. Keep paths out of CI.
+    const launch = await on.run('true').catch(() => null);
+    const output = launch?.output.toLowerCase() ?? '';
+    const signs = [
+      'bwrap:',
+      'socat',
+      'seccomp',
+      'unshare',
+      'uid_map',
+      'gid_map',
+      'operation not permitted',
+      'permission denied',
+      'no such file',
+      'read-only file system',
+    ].filter((word) => output.includes(word));
+    t.diagnostic(
+      `Sandbox command exit ${launch?.code ?? 'unknown'} (${signs.join(', ') || 'no match'})`,
+    );
+  }
+  assert.equal(problem, null);
   file(join(on.person, '.ssh/id_ed25519'), 'PRIVATE');
   file(join(on.home, 'state.sqlite'), 'PRIVATE');
   file(join(on.person, '.cargo/bin/tool'), 'TOOL');
