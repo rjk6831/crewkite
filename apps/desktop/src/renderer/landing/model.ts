@@ -352,5 +352,5 @@ export function confirmation(policy: LandingPolicy): string | null {
     ? ` Your ${mine.join(' and your ')} ${mine.at(-1) === 'hooks' ? 'run' : 'runs'} as you, outside that sandbox.`
     : '';
   const once = `This one approval covers every merge${policy.level === 'deploy' ? ' and deploy' : ''} inside the rules below, until you quit CrewKite. What the rules hold still waits for you.`;
-  return `${once} Changes a model wrote go into ${policy.base} on ${where} with your GitHub account, and no person reads them first.${then} Each change must pass your rules, review and the checks GitHub requires on ${policy.base}. Checks can send code to sites you allow here or in Away. On macOS they can reach local services too. Your own checks run that code in a sandbox, away from your files and sign-ins.${outside}`;
+  return `${once} Changes a model wrote go into ${policy.base} on ${where} with your GitHub account, and no person reads them first.${then} Each change must pass your rules, review and the checks GitHub requires on ${policy.base}. Your own checks run that code in a sandbox. They can read files in /tmp and send data to sites you allow here or in Away. On macOS they can reach local services too. The sandbox hides your home folder and provider sign-ins.${outside}`;
 }
