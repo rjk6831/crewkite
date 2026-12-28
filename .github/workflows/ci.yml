@@ -133,6 +133,7 @@ jobs:
           bwrap --version
           socat -V
           rg --version
+          bash scripts/ci-bubblewrap.sh
       # The runner keeps its own protections on. Where they keep a sandbox from starting, this job
       # fails and says so, because then nothing here proved the sandbox.
       - name: Check that a sandbox starts
