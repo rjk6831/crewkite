@@ -266,6 +266,8 @@ test('a night pass needs a yes outside the page, outlives the controller and end
     await page.getByRole('tab', { name: 'Landing', exact: true }).click();
     await page.getByRole('radio', { name: /^Merge You approve/ }).check();
     await page.getByRole('textbox', { name: /^Checks/ }).fill('node --test');
+    const sites = page.getByRole('textbox', { name: 'Sites the checks reach', exact: true });
+    await expect(sites).toHaveAccessibleDescription(/sites on your Away list/);
     // Where changes merge a scanner is needed.
     await page.getByRole('textbox', { name: 'Scanner', exact: true }).fill('/usr/bin/true');
     await button('Save rules').click();
