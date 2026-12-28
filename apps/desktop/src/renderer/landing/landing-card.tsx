@@ -241,13 +241,16 @@ function RulesForm({
   ) => (
     <div className="st-row">
       <label className="st-field" htmlFor={`${ids}-${name}`}>
-        <span className="st-name">{label}</span>
+        <span className="st-name" id={`${ids}-${name}-name`}>
+          {label}
+        </span>
         <small className="st-hint" id={`${ids}-${name}-hint`}>
           {hint}
         </small>
       </label>
       <textarea
         id={`${ids}-${name}`}
+        aria-labelledby={`${ids}-${name}-name`}
         aria-describedby={`${ids}-${name}-hint`}
         rows={2}
         spellCheck={false}
