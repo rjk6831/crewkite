@@ -124,6 +124,9 @@ test('typed sites are names, once each, and a wrong one is named', () => {
 });
 
 test('the page says where checks and commands run', () => {
+  assert.match(sandboxLine(record()), /Landing.*sites.*checks/);
+  assert.match(sandboxLine(record()), /macOS.*local services/);
+  assert.match(sandboxLine(record({ sandbox: null })), /Landing.*checks stay in the sandbox/);
   assert.match(sandboxLine(record()), /in the sandbox and reach no site\.$/);
   assert.match(sandboxLine(record({ sandbox: { sites: ['pypi.org'] } })), /reach pypi\.org\.$/);
   assert.match(

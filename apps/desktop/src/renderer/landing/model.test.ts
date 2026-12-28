@@ -152,6 +152,8 @@ test('only a level that merges asks for a yes, and a deploy names its workflow',
   );
   assert.match(says ?? '', /release\.yml then runs with whatever it can reach\./);
   assert.match(says ?? '', /Your own checks run that code in a sandbox, away from your files/);
+  assert.match(says ?? '', /sites you allow here or in Away/);
+  assert.match(says ?? '', /macOS.*local services/);
   assert.match(confirmation(policy) ?? '', /go into main on origin with your/);
   // The checks run in the sandbox. What the person names as a scanner or a hook does not.
   const hook = { path: '/opt/may-merge', sha256: null };
