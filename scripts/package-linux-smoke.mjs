@@ -107,6 +107,29 @@ writeFileSync(
   join(output, 'provider-observation.txt'),
   'Process snapshots and controller logs record observed startup activity. They do not establish absence of short-lived provider processes. Exact provider UAT remains pending.\n',
 );
+// The renderer sandbox and the sandbox that runs checks use different parts of the package.
+// Leaving with no threads exercises the installed controller without connecting a provider.
+async function checkAway(window) {
+  window.setDefaultTimeout(15000);
+  await window.getByRole('button', { name: /^Skip( for now)?$/ }).click();
+  await window.getByRole('button', { name: 'Away', exact: true }).click();
+  const idle = window.getByRole('region', { name: 'Leave it running', exact: true });
+  await expect(idle.getByRole('checkbox', { name: /in the sandbox/ })).toBeChecked();
+  await expect(idle.getByLabel('Sites they may reach')).toHaveValue('');
+  const back = new Date(Date.now() + 60 * 60_000);
+  const time = [back.getHours(), back.getMinutes()].map((n) => String(n).padStart(2, '0'));
+  await idle.getByLabel('Back at').fill(time.join(':'));
+  await idle.getByRole('button', { name: 'Leave', exact: true }).click();
+  const active = window.getByRole('region', { name: /^Away until / });
+  const failure = idle.getByRole('alert');
+  await expect(active.or(failure)).toBeVisible({ timeout: 30000 });
+  if (await failure.isVisible()) throw new Error(await failure.innerText());
+  await expect(active).toContainText('run in the sandbox and reach no site.');
+  await active.screenshot({ path: join(output, 'away-sandbox.png') });
+  await active.getByRole('button', { name: 'I am back', exact: true }).click();
+  await expect(idle).toBeVisible();
+}
+
 let evidence;
 try {
   for (let pass = 0; pass < 2; pass++) {
@@ -194,6 +217,7 @@ try {
         join(output, `renderer-${pass}.json`),
         `${JSON.stringify({ ...evidence, status }, null, 2)}\n`,
       );
+      if (pass === 1) await checkAway(window);
     } finally {
       await application.close();
     }

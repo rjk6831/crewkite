@@ -84,7 +84,8 @@ jobs:
       - &desktop
         name: Install pinned desktop runtime
         run: pnpm desktop:install
-      - name: Install the sandbox tools
+      - &sandbox-tools
+        name: Install the sandbox tools
         timeout-minutes: 3
         run: |
           sudo apt-get install --yes --no-install-recommends bubblewrap socat ripgrep
@@ -128,6 +129,7 @@ jobs:
       - *tools
       - *dependencies
       - *desktop
+      - *sandbox-tools
       - name: Check source
         timeout-minutes: 12
         run: pnpm lint && pnpm types && pnpm policy && pnpm build
