@@ -151,7 +151,9 @@ test('only a level that merges asks for a yes, and a deploy names its workflow',
     /covers every merge inside the rules/,
   );
   assert.match(says ?? '', /release\.yml then runs with whatever it can reach\./);
-  assert.match(says ?? '', /Your own checks run that code in a sandbox, away from your files/);
+  assert.match(says ?? '', /Your own checks run that code in a sandbox\. They can read files in \/tmp/);
+  assert.match(says ?? '', /The sandbox hides your home folder and provider sign-ins\./);
+  assert.doesNotMatch(says ?? '', /away from your files/);
   assert.match(says ?? '', /sites you allow here or in Away/);
   assert.match(says ?? '', /macOS.*local services/);
   assert.match(confirmation(policy) ?? '', /go into main on origin with your/);
@@ -168,7 +170,7 @@ test('only a level that merges asks for a yes, and a deploy names its workflow',
       { scanner: null, hooks: withHook },
       /sign-ins\. Your hooks run as you, outside that sandbox\.$/,
     ],
-    [{ scanner: null }, /away from your files and sign-ins\.$/],
+    [{ scanner: null }, /The sandbox hides your home folder and provider sign-ins\.$/],
   ] as const)
     assert.match(confirmation({ ...policy, ...patch }) ?? '', last);
 });
