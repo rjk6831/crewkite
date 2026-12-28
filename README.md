@@ -173,6 +173,8 @@ I tested both clients at night with a simulated model. [Some settings](docs/away
 
 The project's checks run in CrewKite's sandbox too. Your site list limits which external sites those checks and commands can reach. On macOS they can also reach local services. The provider clients themselves run outside the sandbox.
 
+On Linux, install Bubblewrap, `socat` and `ripgrep` before using the sandbox. The [Linux setup notes](docs/preview.md#installed-packages) cover the extra step on Ubuntu.
+
 If you leave without CrewKite's sandbox, Anthropic, Google and Local run no commands. Checks run as they do by day. In projects with Landing on, checks stay in the sandbox even then. [Leaving threads running](docs/away.md) covers the limits.
 
 ### Use a local model

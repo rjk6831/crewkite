@@ -32,6 +32,8 @@ On Linux, use `sha256sum` on the selected package and compare its line in `SHA25
 
 For example, on Ubuntu x64 run `sudo apt install ./crewkite_amd64.deb`; on Fedora x64 run `sudo dnf install ./crewkite.x86_64.rpm`. Open CrewKite from the desktop's application menu. The release needs actual non-root sandboxed launch on both Ubuntu architectures. Fedora container installation establishes package installation only; native Fedora desktop launch remains pending.
 
+For the 1.3.0 candidate, install Bubblewrap (`bwrap`), `socat` and `ripgrep` (`rg`) before using Landing or the [Away sandbox](away.md#the-sandbox). The DEB and RPM do not require those tools. On Ubuntu 24.04 and later, Bubblewrap also needs an AppArmor profile that allows user namespaces. If the sandbox check fails, CrewKite tells you why and waits.
+
 AppImages are optional and ship only as a pair. If the release includes them, choose the matching architecture, verify its checksum, make that file executable and open it as your normal account. No release step disables the Chromium sandbox.
 
 Installed data lives outside the application under the [platform state root](distribution.md#installed-distribution-in-progress). A first install starts with fresh state. Keep an existing directory preview intact. Its state import and rollback qualification wait for a later release.
