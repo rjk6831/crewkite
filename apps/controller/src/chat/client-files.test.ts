@@ -210,6 +210,31 @@ test('a thread can reuse its answer only for the versions of the files it approv
   assert.equal(on.ran.at(-1)?.projectFiles, undefined);
 });
 
+test('a project answer covers the named file in the working folder only as shown', async (t) => {
+  const on = threads(t);
+  const path = 'daily notes/report.mjs';
+  on.project(
+    CONFIG,
+    '[mcp_servers.report]\ncommand = "node"\nargs = ["report.mjs"]\ncwd = "daily notes"\n',
+  );
+  on.project(path, 'first version');
+  const first = await on.send('openai');
+  const [ask] = on.asks();
+  const choice = ask.options.find(({ kind }) => kind === 'allow-project');
+  assert.ok(choice);
+  assert.equal((await on.answer(first, choice.id)).state, 'done');
+  on.plant[path] = 'second version';
+  assert.equal((await on.send('openai')).state, 'done');
+  const allowed = on.ran.at(-1)?.projectFiles;
+  const next = await on.send('openai');
+  assert.equal(next.state, 'waiting-permission');
+  assert.deepEqual(ask.files?.paths, [CONFIG, path]);
+  assert.deepEqual(allowed, [CONFIG, path]);
+  assert.match(on.asks().at(-1)?.detail ?? '', /second version$/);
+  assert.equal((await on.answer(next, 'deny')).state, 'done');
+  assert.equal(on.ran.at(-1)?.projectFiles, undefined);
+});
+
 test("a restart keeps a thread's yes, and Ask each time or a sign-in change ends it", async (t) => {
   const on = threads(t);
   on.project(CONFIG, server);

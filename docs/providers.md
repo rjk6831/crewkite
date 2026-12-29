@@ -154,6 +154,8 @@ The question covers the files it shows. Code they call can change without a ques
 
 I tried this on 26 December 2026 with the real client in 0.133.0, 0.151.0, 0.163.0 and 0.180.0 on Linux, offline and with a scripted model.
 
+If a server starts in `tools` and names `report.mjs`, the question includes `tools/report.mjs`. That also works for a quoted name with spaces. CrewKite reads the settings without running the command. I check the list before I answer. CrewKite cannot tell what a package script or an imported module will run.
+
 ### Anthropic
 
 #### Anthropic and your account
