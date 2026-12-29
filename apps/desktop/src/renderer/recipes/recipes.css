@@ -1030,15 +1030,6 @@
 .rc-features {
   grid-column: 1 / -1;
 }
-.rc-feature > label:not(:has(input[type="checkbox"])),
-.rc-feature > fieldset label {
-  display: grid;
-  gap: var(--space-2);
-}
-.rc-feature > fieldset label {
-  grid-template-columns: auto minmax(0, 1fr);
-  overflow-wrap: anywhere;
-}
 .rc-issues {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
@@ -1048,6 +1039,15 @@
   display: grid;
   gap: var(--space-2);
   min-width: 0;
+}
+.rc-feature > label:not(:has(input[type="checkbox"])),
+.rc-feature > fieldset label {
+  display: grid;
+  gap: var(--space-2);
+}
+.rc-feature > fieldset label {
+  grid-template-columns: auto minmax(0, 1fr);
+  overflow-wrap: anywhere;
 }
 .rc-features > .button,
 .rc-feature > .button {

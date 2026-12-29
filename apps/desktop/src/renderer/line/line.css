@@ -83,10 +83,6 @@
   align-items: center;
   padding: var(--space-6) 0;
 }
-.al-board li + li,
-.al-done li + li {
-  border-top: 1px solid var(--border);
-}
 .al-change {
   min-width: 0;
   padding-right: var(--space-8);
@@ -221,6 +217,10 @@ button.al-open:hover {
   gap: var(--space-6);
   padding: var(--space-5) 0;
   font-size: 12px;
+}
+.al-board li + li,
+.al-done li + li {
+  border-top: 1px solid var(--border);
 }
 .al-done time {
   color: var(--text-dim);
