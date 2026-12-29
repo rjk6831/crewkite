@@ -10,7 +10,10 @@ permissions:
 jobs:
   preview:
     name: windows x64 installer (unsigned preview)
-    if: github.event.created && github.repository == 'rjk6831/crewkite'
+    if: >-
+      github.repository == 'rjk6831/crewkite' && github.run_attempt == '1' &&
+      github.event.deleted == false && github.event.forced == false &&
+      github.event.before == '6c6ccc5cd8bff4ce5395720ef74c85c0c1f1ca5c'
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
@@ -22,7 +25,7 @@ jobs:
         shell: pwsh
         run: |
           if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) {
-            throw 'The checkout must match the commit that opened the branch.'
+            throw 'The checkout must match the pushed commit.'
           }
           icacls . /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -33,12 +36,31 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
       - name: Install pinned package manager
-        shell: bash
+        shell: pwsh
         run: |
           npm install --prefix .ci-tools --no-package-lock --ignore-scripts pnpm@12.11.2
-          cygpath -w "$PWD/.ci-tools/node_modules/.bin" >> "$GITHUB_PATH"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # With install scripts off, the npm shim points at a shell placeholder on Windows.
+          $exe = Get-Item -LiteralPath '.ci-tools/node_modules/@pnpm/exe.win32-x64/pnpm.exe'
+          $exe.DirectoryName >> $env:GITHUB_PATH
       - name: Install workspace and build the native helper
-        run: pnpm install --frozen-lockfile --ignore-scripts && pnpm desktop:install && pnpm windows:helper
+        shell: pwsh
+        run: |
+          $exe = (Get-Item -LiteralPath '.ci-tools/node_modules/@pnpm/exe.win32-x64/pnpm.exe').FullName
+          if ((Get-Command pnpm).Source -ine $exe) { throw 'Expected the pinned pnpm executable.' }
+          $version = & $exe --version
+          if ($LASTEXITCODE -or "pnpm@$version" -cne (Get-Content package.json -Raw | ConvertFrom-Json).packageManager) {
+            throw 'The package manager differs from the workspace pin.'
+          }
+          & $exe install --frozen-lockfile --ignore-scripts
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $exe desktop:install
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $exe windows:helper
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($file in @('apps/controller/node_modules/@crewkite/client/package.json', 'packages/client/node_modules/@crewkite/contracts/package.json', 'out/crewkite-host.exe', 'out/crewkite-test-shim.exe')) {
+            if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing build input: $file" }
+          }
       - name: Test the host and installer from source
         timeout-minutes: 3
         run: >-
