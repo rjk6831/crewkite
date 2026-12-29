@@ -132,6 +132,7 @@ async function turn(
     launch: launch as Launch | null,
     broke,
     metered,
+    events,
     work,
     said,
     asked: events.flatMap((event) => (event.type === 'permission.requested' ? [event] : [])),
@@ -279,6 +280,56 @@ test('by day a review goes on after a command CrewKite refused, in the home of t
     assert.deepEqual(run.prompts.slice(1), [GO_ON]);
     assert.equal(run.launch?.env.GROK_HOME, undefined);
     assert.equal(run.sent('authenticate')[0]?.params?.methodId, 'grok.com');
+  }));
+
+test('a failed follow-up counts the replies already received exactly once', () =>
+  night(async (made) => {
+    for (const nightRules of [true, undefined] as const) {
+      const run = await turn(
+        made,
+        { prompts: [[write('a.txt')]], failFollowUp: true },
+        {
+          nightRules,
+          role: 'reviewer',
+          readOnly: true,
+          resumable: false,
+        },
+      );
+      assert.equal(run.result.stopReason, 'error');
+      assert.deepEqual(run.prompts.slice(1), [GO_ON]);
+      assert.deepEqual(run.result.tokens, {
+        input: 100,
+        output: 10,
+        cacheRead: 0,
+        cacheWrite: null,
+      });
+      assert.deepEqual(
+        run.metered.map((one) => one.tokens),
+        [110],
+      );
+    }
+  }));
+
+test('a step can start and finish in one notice', () =>
+  night(async (made) => {
+    for (const single of ['completed', 'failed'] as const) {
+      const run = await turn(made, { prompts: [[{ ...write('a.txt'), single }]] });
+      const done = single === 'completed';
+      assert.equal(run.result.stopReason, done ? 'error' : 'done');
+      assert.equal(run.broke, done ? 1 : 0);
+      assert.deepEqual(run.result.changedPaths, done ? ['a.txt'] : []);
+      const tools = run.events.filter(
+        (event) => event.type === 'tool.started' || event.type === 'tool.completed',
+      );
+      assert.deepEqual(
+        tools.map((event) => event.type),
+        ['tool.started', 'tool.completed'],
+      );
+      const last = tools[1];
+      assert.ok(last.type === 'tool.completed');
+      assert.equal(last.status, done ? 'ok' : 'error');
+      assert.equal(last.diff?.path, done ? 'a.txt' : undefined);
+    }
   }));
 
 test('a step without a question ends the turn, and Grok gets no more of them', () =>
