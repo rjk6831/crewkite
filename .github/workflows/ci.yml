@@ -156,7 +156,7 @@ jobs:
           node="$(command -v node)"
           work="$(mktemp -d "$RUNNER_TEMP/runtime.XXXXXXXX")"
           cd "$work"
-          if env -i HOME="$PWD" PATH=/usr/bin:/bin "$node" "$cli" 'echo runtime-ok' >out 2>err; then
+          if env -i HOME="$PWD" PATH=/usr/bin:/bin "$node" "$cli" echo runtime-ok >out 2>err; then
             if ! grep -Fxq 'runtime-ok' out; then
               echo 'Standalone runtime did not return the marker.'
               exit 1
