@@ -186,6 +186,7 @@ test('an organization can keep changes from merging at night', { timeout }, asyn
   const rules = policyDigest(w.landing().records.policy(w.project.id).policy);
   const open = () =>
     w.command('OpenNightPass', {
+      since: away.away.current()?.since,
       until: away.until(10),
       projects: [{ projectId: w.project.id, rules, loops: [], takeBack: false }],
       again: null,

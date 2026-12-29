@@ -74,6 +74,7 @@ test('a night with trouble planted in it ends with a green main and a report of 
   const rules = policyDigest(w.landing().records.policy(w.project.id).policy);
   const pass = (again: boolean) =>
     w.command('OpenNightPass', {
+      since: again ? undefined : away.away.current()?.since,
       until: away.until(hours),
       projects: [{ projectId: w.project.id, rules, loops: [], takeBack: true }],
       again: again ? (away.away.record()?.since ?? null) : null,
