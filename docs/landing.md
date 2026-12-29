@@ -18,7 +18,7 @@ A local branch limits what Landing publishes. A review can still send code to th
 
 ## One approval, before the work
 
-You approve the paths, checks, reviewers and limits up front. CrewKite checks each change against them. Even a change that passes can wait for a [spot check](#spot-checks). Set the sample to one in ten and each passing change has a 10% chance of waiting for you.
+You approve the paths, checks, reviewers and limits up front. CrewKite checks each change against them. Even a change that passes can wait for a [spot check](#spot-checks). At one in ten, each fresh draw has a 10% chance of holding an automatic merge.
 
 | | You decide it once, up front | What each change has to show |
 |---|---|---|
@@ -79,7 +79,7 @@ A landing starts when the thread's work finishes. It goes through these steps in
 7. GitHub's required checks pass, nobody asked for changes, and the base has not moved. A required check that GitHub skipped is no pass. All of this is read once more right before the merge.
 8. If a spot check picks the change, the pull request stays open for you.
 9. The merge names the commit. If the head moved, GitHub refuses it.
-9. The checks on the base pass after the merge. Then the deploy workflow runs, where the level includes it. If no check passes on the merge itself, the deploy does not start and the landing is held.
+10. The checks on the base pass after the merge. Then the deploy workflow runs, where the level includes it. If no check passes on the merge itself, the deploy does not start and the landing is held.
 
 When a check fails or the review finds something, CrewKite asks the crew's fixer for one fix and a new review, and starts again at step 1. A change that waits in line repairs its own failed checks there and keeps its place, and its minutes do not run.
 
