@@ -14,6 +14,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { _electron, expect } from '@playwright/test';
+import { createSyntheticRepository } from '../packages/testkit/src/repository.ts';
 import { windowsInstallerName } from './package-windows.mjs';
 
 // Installs, opens, updates and removes the built app on a disposable Windows machine. It changes
@@ -105,16 +106,18 @@ process.exit(0);`,
   console.error(result.stdout, result.stderr);
 };
 
-const marker = join(state, 'home/smoke-reopen');
-for (const pass of ['first', 'after update']) {
-  step(`open, ${pass}`);
-  const application = await _electron.launch({
+const open = () =>
+  _electron.launch({
     executablePath: join(installed, 'CrewKite.exe'),
     args: [],
     chromiumSandbox: true,
     env: environment,
     timeout: 60_000,
   });
+const marker = join(state, 'home/smoke-reopen');
+for (const pass of ['first', 'after update']) {
+  step(`open, ${pass}`);
+  const application = await open();
   try {
     const window = await application.firstWindow();
     await expect(window.getByRole('heading', { name: 'Welcome to CrewKite' }))
@@ -203,6 +206,66 @@ for (const pass of ['first', 'after update']) {
   }
 }
 
+// A marker in the home survives even if the controller opens a fresh database.
+// Keep the two welcome checks above on an empty home before registering a project.
+const sample = createSyntheticRepository(join(mkdtempSync(join(tmpdir(), 'sample ')), 'demo-shop'));
+const runtime = join(installed, 'resources/app/runtime');
+const cli = (...args) =>
+  JSON.parse(
+    execFileSync(
+      join(runtime, 'bin/node.exe'),
+      [join(runtime, 'apps/cli/src/installed.ts'), ...args, '--json'],
+      { env: environment, encoding: 'utf8', timeout: 60_000 },
+    ),
+  );
+const title = 'Check the sample total';
+let draft;
+for (const pass of ['save', 'reopen']) {
+  step(`${pass} a draft`);
+  const application = await open();
+  try {
+    const window = await application.firstWindow();
+    await expect(window.getByText('Controller connected', { exact: true })).toBeVisible({
+      timeout: 60_000,
+    });
+    if (pass === 'save') {
+      const project = cli('project', 'add', sample.directory).result;
+      assert.equal(project.outcome, 'applied');
+      const created = cli(
+        'task',
+        'create',
+        project.entity.id,
+        '--title',
+        title,
+        '--outcome',
+        'Check the invoice',
+        '--criterion',
+        'The totals agree',
+      ).result;
+      assert.equal(created.outcome, 'applied');
+      assert.match(created.entity.id, /^tsk_/);
+      draft = { id: created.entity.id, projectId: project.entity.id, title, state: 'draft' };
+    }
+    await expect(
+      window.getByRole('button', { name: 'New thread in demo-shop', exact: true }),
+    ).toBeVisible({ timeout: 60_000 });
+    await expect(window.getByRole('button', { name: new RegExp(`^${title} ?,`) })).toBeVisible({
+      timeout: 60_000,
+    });
+    const { tasks } = cli('task', 'list');
+    assert.equal(tasks.length, 1);
+    const task = tasks[0];
+    assert.deepEqual(
+      { id: task.id, projectId: task.projectId, title: task.title, state: task.state },
+      draft,
+    );
+  } finally {
+    await application.close();
+  }
+  await quiet();
+  if (pass === 'save') assert.equal(install(), 0);
+}
+
 step('remove');
 // The uninstaller copies itself out of the folder and goes on from there, so this waits for it.
 assert.equal(spawnSync(join(installed, 'Uninstall.exe'), ['/S'], { cwd: tmpdir() }).status, 0);
@@ -213,4 +276,17 @@ for (let wait = 0; wait < 60 && listed(); wait++)
 const left = [installed, `${installed}.old`, shortcut].filter((path) => existsSync(path));
 assert.deepEqual({ listed: listed(), left }, { listed: false, left: [] });
 assert.equal(readFileSync(marker, 'utf8'), 'kept');
+const git = (...args) =>
+  execFileSync('git', args, {
+    cwd: sample.directory,
+    env: { ...environment, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+    encoding: 'utf8',
+  });
+assert.equal(git('rev-parse', 'HEAD').trim(), sample.base);
+assert.equal(git('status', '--porcelain=v1', '-z'), sample.status);
+assert.equal(git('ls-files', '--stage', '-z'), sample.index);
+for (const file of sample.sentinels) {
+  const bytes = readFileSync(join(sample.directory, file.path));
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), file.hash, file.path);
+}
 console.log('Windows package check passed.');

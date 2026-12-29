@@ -35,7 +35,8 @@ export const stageSandboxRuntime = (options: {
     source: options.source,
     from: 'apps/controller/package.json',
     destination: options.runtime,
-    realm: '.sandbox-store',
+    // The longest file in this store needs 175 characters in the Windows layout. NSIS gets 170.
+    realm: options.platform === 'win32' ? '.srt' : '.sandbox-store',
     roots: [SANDBOX_RUNTIME],
     packages: sandboxRuntimePackages(options.platform),
     budget: options.budget,

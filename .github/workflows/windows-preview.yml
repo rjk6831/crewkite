@@ -1,0 +1,96 @@
+name: windows x64 preview
+
+on:
+  push:
+    branches: [test/windows-reinstall-check]
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    name: windows x64 installer (unsigned preview)
+    if: github.event.created && github.repository == 'rjk6831/crewkite'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check the revision and restrict the build folders
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) {
+            throw 'The checkout must match the commit that opened the branch.'
+          }
+          icacls . /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force internal | Out-Null
+          icacls internal /inheritance:r /grant:r "${env:USERNAME}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Install pinned package manager
+        shell: bash
+        run: |
+          npm install --prefix .ci-tools --no-package-lock --ignore-scripts pnpm@12.11.2
+          cygpath -w "$PWD/.ci-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Install workspace and build the native helper
+        run: pnpm install --frozen-lockfile --ignore-scripts && pnpm desktop:install && pnpm windows:helper
+      - name: Test the host and installer from source
+        timeout-minutes: 3
+        run: >-
+          node --test --test-timeout=60000
+          apps/controller/src/host/process-group.test.ts packages/client/src/windows-host.test.ts
+          packages/client/src/private-path.test.ts scripts/package-windows.test.mjs scripts/package-links.test.mjs
+      - name: Fetch and verify Node and NSIS
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p internal/tools
+          curl --fail --location --proto '=https' --tlsv1.2 https://nodejs.org/dist/v24.22.0/node-v24.22.0-win-x64.zip -o internal/tools/node.zip
+          curl --fail --location --proto '=https' --tlsv1.2 https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11.zip -o internal/tools/nsis.zip
+          printf '%s  %s\n' f9683a19877e12a9b167305c8db71040d812876359de21f0d2e97c3f321f80c3 internal/tools/node.zip c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1 internal/tools/nsis.zip | sha256sum --check
+          /c/Windows/System32/tar.exe -xf internal/tools/node.zip -C internal/tools
+          /c/Windows/System32/tar.exe -xf internal/tools/nsis.zip -C internal/tools
+          cygpath -w "$PWD/internal/tools/nsis-3.11/makensis.exe" | sed 's/^/CREWKITE_MAKENSIS=/' >> "$GITHUB_ENV"
+      - name: Build the unsigned installer
+        shell: pwsh
+        run: |
+          if ($env:CREWKITE_WINDOWS_SIGN -or $env:CREWKITE_WINDOWS_PUBLISHER) { throw 'Signing must be off.' }
+          node scripts/package.mjs --id windows-x64 --installed
+      - name: Verify the package and run the installed smoke test
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $stage = 'internal/packages/d0/windows-x64'
+          $manifest = Get-Content "$stage/manifest.json" -Raw | ConvertFrom-Json -AsHashtable
+          if ($manifest.id -cne 'windows-x64' -or $manifest.revision -cne $env:GITHUB_SHA -or $manifest.platform -cne 'win32' -or
+              $manifest.architecture -cne 'x64' -or $manifest.layout -cne 'installed' -or
+              $manifest.mode -cne 'workspace' -or $manifest.lockHash -ne (Get-FileHash pnpm-lock.yaml).Hash) {
+            throw 'The staged package does not match this Windows x64 checkout.'
+          }
+          $setup = Get-Item "${stage}-installers/CrewKite-windows-x64-setup.exe"
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z' -or $setup.VersionInfo.ProductVersion -cne $version) {
+            throw 'The installer version differs from the source.'
+          }
+          if ((Get-AuthenticodeSignature -LiteralPath $setup.FullName).Status -ne 'NotSigned') {
+            throw 'The preview requires an unsigned installer.'
+          }
+          $digest = (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash
+          # The smoke checks SHA256SUMS before installing and uses a temporary home and profile.
+          $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+          $git = Split-Path -Parent (Get-Command git.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+          if (-not $git -or -not $node) { throw 'Git and Node must both be installed.' }
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0;$git"
+          & $node scripts/package-windows-smoke.mjs --directory "${stage}-installers"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash -cne $digest) {
+            throw 'The installer changed during the smoke test.'
+          }
+          "CrewKite $version unsigned Windows x64 setup passed the draft and reinstall checks." >> $env:GITHUB_STEP_SUMMARY
+          "Commit $env:GITHUB_SHA" >> $env:GITHUB_STEP_SUMMARY
+          "$($setup.Name) ($($setup.Length) bytes), SHA-256 $digest" >> $env:GITHUB_STEP_SUMMARY
