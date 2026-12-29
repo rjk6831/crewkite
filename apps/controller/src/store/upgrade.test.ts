@@ -806,6 +806,7 @@ for (const [from, steps] of [
   [39, [43]],
   [40, [43]],
   [40, [42, 43]],
+  [39, [44]],
   [40, [44]],
 ] as const)
   test(`a schema ${from} home reaches ${steps.join(' and then ')} with every row intact and nothing turned on`, (t) => {

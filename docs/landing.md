@@ -1,6 +1,6 @@
 # Landing
 
-Landing takes a finished change from a thread to a branch, a pull request, a merge or a deploy with no person in between. It is a setting per project, and it starts off. With it off, Accept, push and merge stay your clicks. [Proposed ADR 0087](adr/0087-a-change-lands-without-me-only-inside-rules-i-saved.md) records why it works this way.
+Landing can take a finished change from a thread to a branch, a pull request, a merge or a deploy. You choose how far it can go in each project. It starts off. With it off, you decide when to accept, push and merge. [Proposed ADR 0087](adr/0087-a-change-lands-without-me-only-inside-rules-i-saved.md) records why it works this way.
 
 I tested it against throwaway repositories with a scripted model and a pretend GitHub. It has not merged or deployed on GitHub yet, so start with a project you can afford to fix by hand.
 
@@ -18,7 +18,7 @@ A local branch limits what Landing publishes. A review can still send code to th
 
 ## One approval, before the work
 
-The security decision comes first, while you are here and can think about it. You say what may merge and deploy: which paths, on which checks, reviewed by whom, up to what size and how often. You approve those rules once. After that no change asks you for a click. Each one has to prove that it keeps the rules, and it merges and deploys if it does.
+You approve the paths, checks, reviewers and limits up front. CrewKite checks each change against them. Even a change that passes can wait for a [spot check](#spot-checks). Set the sample to one in ten and each passing change has a 10% chance of waiting for you.
 
 | | You decide it once, up front | What each change has to show |
 |---|---|---|
@@ -26,7 +26,7 @@ The security decision comes first, while you are here and can think about it. Yo
 | Deploy | The same yes, with the workflow you name. | The merge is on the base, and its checks pass there. |
 | A night away | One fingerprint for the projects you pick, in a [night pass](#at-night). | The same as by day. |
 
-A change that does not keep a rule waits for you, and the others go on. If you would rather look at some of them, set a [spot check](#spot-checks), or keep the level at Open a pull request and merge yourself.
+A change that breaks a rule waits for you. The others can go on. To handle every merge yourself, choose Open a pull request.
 
 ## Set it up
 
@@ -77,7 +77,8 @@ A landing starts when the thread's work finishes. It goes through these steps in
 5. A change gets in line to merge when CrewKite records its open pull request. When you start a stopped change again, it joins the line again. The next change waits until the one in front has landed, was held or was stopped.
 6. On its turn, what merged ahead of it goes into the change, and the steps run again on the result.
 7. GitHub's required checks pass, nobody asked for changes, and the base has not moved. A required check that GitHub skipped is no pass. All of this is read once more right before the merge.
-8. The merge names the commit. If the head moved, GitHub refuses it.
+8. If a spot check picks the change, the pull request stays open for you.
+9. The merge names the commit. If the head moved, GitHub refuses it.
 9. The checks on the base pass after the merge. Then the deploy workflow runs, where the level includes it. If no check passes on the merge itself, the deploy does not start and the landing is held.
 
 When a check fails or the review finds something, CrewKite asks the crew's fixer for one fix and a new review, and starts again at step 1. A change that waits in line repairs its own failed checks there and keeps its place, and its minutes do not run.
