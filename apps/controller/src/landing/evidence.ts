@@ -6,7 +6,9 @@ import {
   type LandingHook,
   type LandingPolicy,
   landingReaches,
+  type OrganizationRead,
   type PlanRecipeRun,
+  repositoryName,
 } from '@crewkite/contracts';
 import type { LandingFacts, LandingThreads } from '../chat/landing-port.ts';
 import { clean } from './gate.ts';
@@ -28,10 +30,14 @@ export const startFacts = (
   asked: ReturnType<LandingThreads['landingAsked']>,
   run: PlanRecipeRun | undefined,
   yes: string | null,
+  organization: OrganizationRead | null,
 ): LandingFact[] =>
   facts({
-    request: `${run ? `The loop ${run.recipeId} at version ${run.versionHash}, ` : ''}${count(asked.messages, 'message')} with the fingerprint ${asked.digest}`,
+    request: `${run ? `The loop ${run.recipeId} at version ${run.versionHash}, ` : ''}${run?.issue ? `issue ${run.issue.number} of ${repositoryName(run.issue.repository)} that ${run.issue.by} labelled at ${run.issue.labeledAt}, ` : ''}${count(asked.messages, 'message')} with the fingerprint ${asked.digest}`,
     rules: `${policy.level}, fingerprint ${policyDigest(policy)}`,
+    organization:
+      organization?.rules &&
+      `${organization.rules.organization}, fingerprint ${organization.digest}`,
     yes,
     base: onto,
     commit,

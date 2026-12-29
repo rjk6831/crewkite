@@ -75,7 +75,6 @@ const SCHEDULED: PlanRecipe = {
   run: { ...BUILD.run, flightMode: 'glide', permissionPolicy: 'allow-all' },
   trigger: { kind: 'interval', everyMinutes: 120 },
   budget: { maxRuns: 12, maxUsedPercent: { anthropic: 80, openai: 70, google: 75 }, maxWaiting: 3 },
-  // A fixed request: the app ships with checklist work off, so the preview arms no checklist loop.
   work: { kind: 'request', text: 'Fix the oldest failing test.' },
 };
 const REPORT: PlanRecipe = {
@@ -582,7 +581,7 @@ export function recipesPreview(named: string | null, projectId: string, taskId: 
             recipes: entries(),
             more: 0,
             // As the app ships: both controller options are off.
-            available: { checklistWork: false, reportRuns: false },
+            available: { reportRuns: false },
           });
         case 'ReadRecipe': {
           const list = entries();

@@ -239,6 +239,26 @@ export function githubApiArgv(
   ];
 }
 
+/** A GraphQL read. A text variable goes as it is, so no value in it means anything to gh. */
+export function githubGraphqlArgv(
+  repository: GitHubRepository,
+  query: string,
+  variables: Record<string, string | number>,
+): string[] {
+  return [
+    'api',
+    'graphql',
+    '--hostname',
+    repository.host,
+    '--raw-field',
+    `query=${query}`,
+    ...Object.entries(variables).flatMap(([name, value]) => [
+      typeof value === 'number' ? '--field' : '--raw-field',
+      `${name}=${value}`,
+    ]),
+  ];
+}
+
 function apiArgv(repository: GitHubRepository, path: string, allowEscapeSequences = false) {
   const argv = githubApiArgv(repository, 'GET', path);
   if (allowEscapeSequences) argv.splice(-1, 0, '--allow-escape-sequences');

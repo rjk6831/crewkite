@@ -44,6 +44,7 @@ import {
   ModelCatalogObservationSchema,
   type Observation,
   ObservationSchema,
+  type OrganizationRead,
   type Project,
   ProjectSchema,
   type Route,
@@ -110,6 +111,7 @@ import {
   type OwnedWorker,
   type Schedule,
 } from '../host/worker.ts';
+import { Organization } from '../landing/organization.ts';
 import { LandingService, landingMutations } from '../landing/service.ts';
 import { postThreadNotice, WebhookNotifier } from '../notices/webhook.ts';
 import { anthropicChatAdapter } from '../providers/anthropic/chat.ts';
@@ -360,8 +362,8 @@ export type ControllerOptions = {
   scheduleStarts?: Schedule;
   /** The timer a landing waits on between looks at its thread and at GitHub. */
   landingWaits?: Schedule;
-  /** Lets a loop take checklist work. Off in the app until the checklist reader is exact. */
-  checklistWork?: boolean;
+  /** The rules of an organization on this computer. Tests pass their own. */
+  organization?: () => OrganizationRead | null;
   /** Lets a report recipe run. Off in the app until a report thread refuses Accept. */
   reportRuns?: boolean;
   nativeProfile?: () => NativeProfileResolution;
@@ -789,6 +791,8 @@ export class Controller {
         else await this.refreshGoogleUsage('interval');
       },
       launchRead: (family) => this.launchReads.get(family),
+      issues: (work, taken) => this.remoteEffects().issueWork(work, taken),
+      startsFrom: (projectId) => this.landing().startsFrom(projectId),
       attached: () => this.clients > 0,
       schedule: this.options.scheduleStarts,
       notify: (notice) => {
@@ -835,6 +839,7 @@ export class Controller {
 
   /** The commands that came through the window of the app that started this controller. */
   private readonly fromWindow = new WeakSet<Command>();
+  private readonly organization = new Organization();
   private landingRuntime?: LandingService;
   private landing(): LandingService {
     this.landingRuntime ??= new LandingService({
@@ -843,6 +848,11 @@ export class Controller {
       threads: () => this.chat(),
       workers: () => this.workers.size > 0,
       sandbox: this.sandbox(),
+      organization: this.options.organization ?? (() => this.organization.read()),
+      log: {
+        fetch: this.options.webhookFetch ?? fetch,
+        schedule: this.options.schedule ?? defaultSchedule,
+      },
       effects: () => this.remoteEffects(),
       identity: () => this.options.identity,
       projectPath: (projectId) => this.projectPath(projectId),
@@ -972,7 +982,6 @@ export class Controller {
     this.recipesRuntime ??= new Recipes({
       store: this.store,
       now: this.now,
-      checklistWork: this.options.checklistWork,
       reportRuns: this.options.reportRuns,
       // shortcut: recipe IDs borrow a message ID's time-ordered suffix, like notes do. Upgrade:
       // add 'rcp' to IdPrefix and to the testkit ID helper.
@@ -1047,10 +1056,10 @@ export class Controller {
       startThread: (task, setup, effects, matches) =>
         this.chat().startRecipeThread(task, setup, effects, matches),
       families: () => this.withProfiles(() => this.chatCatalog().families),
+      landing: (taskId) => this.landing().threadLanding(taskId),
       changed: (projectId, recipeId) =>
         this.event('recipes.changed', null, 0, { projectId, recipeId }),
       reportRuns: this.options.reportRuns,
-      checklistWork: this.options.checklistWork,
     });
     return this.recipeRunsRuntime;
   }
@@ -4285,6 +4294,7 @@ export class Controller {
           command,
         );
       case 'ReadLanding':
+      case 'ReadAssemblyLine':
       case 'SetLandingPolicy':
       case 'StartLanding':
       case 'StopLanding':

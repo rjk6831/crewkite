@@ -41,6 +41,7 @@ function project(t: TestContext, files: Record<string, string>) {
       change: readChange(root, base, to),
       policy: { ...DEFAULT_LANDING_POLICY, ...policy },
       commands,
+      lists: new Set(),
     });
     return judged.findings.map(({ rule, path, detail }) => ({ rule, path, detail }));
   };

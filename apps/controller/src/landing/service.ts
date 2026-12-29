@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import {
   type AcceptanceAttempt,
   type AwayChanges,
@@ -27,6 +28,7 @@ import {
   MAX_AWAY_LINES,
   MAX_CARRY_ONS,
   MAX_LANDING_FINDINGS,
+  MAX_LANDING_PATHS,
   MAX_PASS_DESTINATION,
   MAX_RECORD_PULLS,
   MERGING_REPAIRS,
@@ -35,13 +37,16 @@ import {
   type NightPassLoop,
   NO_AWAY_CHANGES,
   NO_LANDING_HOOKS,
+  type OrganizationRead,
   overFixedRules,
+  overOrganization,
   type Project,
   projectLabels,
   type RemoteEffect,
   type RemoteEffectRequest,
   RUNNING_LANDING,
   type Task,
+  underOrganization,
   type WebhookEventKind,
 } from '@crewkite/contracts';
 import type { Away } from '../chat/away.ts';
@@ -83,6 +88,8 @@ import { began, type FileWait, firstHold, sharedFile, type Unfinished, waitLine 
 import { clean, heldLine } from './gate.ts';
 import { LandingHooks, pinHook } from './hooks.ts';
 import { judgePush } from './judge.ts';
+import { assemblyLine, plainLine } from './line.ts';
+import { LandingLog, type LandingLogDeps } from './log.ts';
 import { NightPasses } from './night-pass.ts';
 import { packageFiles, packageFindings } from './packages.ts';
 import { LandingRecords, policyDigest, underPolicy } from './records.ts';
@@ -126,6 +133,7 @@ export type LandingCommand = Extract<
   {
     command:
       | 'ReadLanding'
+      | 'ReadAssemblyLine'
       | 'SetLandingPolicy'
       | 'StartLanding'
       | 'StopLanding'
@@ -222,9 +230,15 @@ export type LandingServiceDeps = {
   workers: () => boolean;
   /** Holds the checks of every project where changes land. */
   sandbox: Sandbox;
+  /** The rules of an organization on this computer, or null. */
+  organization: () => OrganizationRead | null;
+  /** What posts the record to the organization's log, and the timer it tries again on. */
+  log: Pick<LandingLogDeps, 'fetch' | 'schedule'>;
   /** The last time the person was away, which a night pass belongs to. */
   away: Pick<Away, 'record' | 'passOpened'>;
   schedule: Schedule;
+  /** True once in so many times, by chance. A test names the outcome. */
+  draw?: (oneIn: number) => boolean;
   notice: (event: { kind: WebhookEventKind; taskId: string; line: string }) => void;
 };
 
@@ -246,14 +260,21 @@ type Memory = {
   blocked: number;
   /** Questions about the packages of the change that got no answer, in a row. */
   silent: number;
+  /** Why the organization's log does not have the record so far, where a merge waits for that. */
+  unsent: string | null;
   sent: number;
+  /** The commit the spot check was drawn for, and whether it was picked. */
+  drawn?: { commit: string | null; picked: boolean };
   cancel?: () => void;
   /** A rollback cut off by a controller restart can wait for the app's copy of this pass. */
   restoring?: string;
 };
 
+const fresh = (): Memory => ({ unread: 0, blocked: 0, silent: 0, unsent: null, sent: 0 });
+
 /** Why a landing ended. `failed` says the change itself did not pass, with its repairs used up. */
-type Hold = Pick<Landing, 'reason'> & Partial<Pick<Landing, 'findings'>> & { failed?: boolean };
+type Hold = Pick<Landing, 'reason'> &
+  Partial<Pick<Landing, 'findings' | 'picked'>> & { failed?: boolean };
 const UNCOUNTED =
   'The review of these files did not end with a count of findings, or the copy was too large to date it. Read it in the thread.';
 
@@ -281,18 +302,31 @@ export class LandingService {
   /** The landings whose merge the pass let CrewKite take back. They finish that after its end. */
   private readonly backs = new Set<string>();
   private readonly hooks: LandingHooks;
+  private readonly log: LandingLog;
   private closed = false;
 
   constructor(deps: LandingServiceDeps) {
     this.deps = deps;
     this.hooks = new LandingHooks(deps.home);
-    this.records = new LandingRecords(deps.store, () => this.keepReport());
-    this.passes = new NightPasses(() => deps.away.record(), deps.now);
+    this.records = new LandingRecords(deps.store, () => this.keepReport(), deps.organization);
+    this.log = new LandingLog({
+      ...deps.log,
+      store: deps.store,
+      records: this.records,
+    });
+    this.passes = new NightPasses(
+      () => deps.away.record(),
+      deps.now,
+      () => !this.noNights(),
+    );
   }
 
   /** The sites a project's checks may reach where changes land, or null where none do. */
   sites(projectId: string): readonly string[] | null {
-    const { policy } = this.records.policy(projectId);
+    // Rules of an organization that do not check out stop every landing, and no sandbox.
+    const { policy } = this.records.organization()?.problem
+      ? this.records.saved(projectId)
+      : this.records.policy(projectId);
     return policy.level === 'off' ? null : policy.sites;
   }
 
@@ -339,9 +373,21 @@ export class LandingService {
           taskId: run.taskId,
           title: title(run.taskId),
           since: run.startedAt,
-          files: this.deps.threads().landingNames(run.taskId),
+          files: this.names(run.taskId),
         })),
     ].sort((one, two) => (began(one, two) ? -1 : 1));
+  }
+
+  /**
+   * The files the plan of a thread names. A run that took its work from a list ticks its item there,
+   * so the list is one of them whether the plan says so or not.
+   */
+  private names(taskId: string): string[] | null {
+    const { store } = this.deps;
+    const names = this.deps.threads().landingNames(taskId);
+    const run = store.recipeRunOf(taskId);
+    const work = run && store.recipeVersion(run.recipeId, run.version)?.recipe.work;
+    return names && work?.kind === 'checklist' ? [...names, work.path] : names;
   }
 
   /** When the work of a landing began: with its loop's run, or with the landing itself. */
@@ -525,6 +571,7 @@ export class LandingService {
    * person starts it again.
    */
   recover() {
+    void this.sendRecord();
     for (const landing of this.records.allRunning()) {
       if (['checks', 'merge', 'after', 'deploy', 'back'].includes(landing.step)) {
         let delay = GITHUB_POLL_MS;
@@ -547,9 +594,15 @@ export class LandingService {
     }
   }
 
+  /** Sends what an organization's log does not have yet. Null once it has all of it. */
+  sendRecord(): Promise<string | null> {
+    return this.log.send();
+  }
+
   close() {
     this.closed = true;
     this.hooks.close();
+    this.log.close();
     for (const { cancel } of this.memory.values()) cancel?.();
     this.memory.clear();
   }
@@ -561,6 +614,19 @@ export class LandingService {
     switch (command.command) {
       case 'ReadLanding':
         return this.read(command.payload);
+      case 'ReadAssemblyLine': {
+        const read = assemblyLine(
+          {
+            store: this.deps.store,
+            records: this.records,
+            unconfirmed: (projectId, policy) =>
+              this.records.organization()?.problem ?? this.unconfirmed(projectId, policy),
+          },
+          command.payload.days,
+          this.deps.now(),
+        );
+        return { outcome: 'applied', data: { kind: 'assembly-line', ...read } };
+      }
       case 'SetLandingPolicy':
         return this.setPolicy(command.payload, fromWindow);
       case 'StartLanding':
@@ -597,6 +663,8 @@ export class LandingService {
       policy: saved ? read.policy : { ...read.policy, repository: now },
       repository: remote ? this.repositoryOf(projectId, remote) : now,
       unconfirmed: this.unconfirmed(projectId, read.policy),
+      organization: this.records.organization(),
+      logWaits: this.log.waits(),
       remoteMoved:
         saved && landingReaches(read.policy.level, 'pull-request')
           ? this.moved(projectId, read.policy)
@@ -615,6 +683,28 @@ export class LandingService {
     const now = this.repositoryOf(projectId, remote);
     if (same(now, repository)) return null;
     return `${remote} names ${named(now)} now, and these rules were saved for ${named(repository)}. Save them again to land there.`;
+  }
+
+  /**
+   * The commit a loop's next run starts from. Where changes merge on their own that is the newest
+   * one of the base, so a run sees what the runs before it merged. Null is the project's own.
+   */
+  async startsFrom(projectId: string): Promise<string | null> {
+    const { policy } = this.records.policy(projectId);
+    if (!landingReaches(policy.level, 'merge') || this.records.pause(projectId)) return null;
+    if (this.moved(projectId, policy)) return null;
+    const { remote, base } = policy;
+    return this.deps.threads().landingNewest(projectId, { remote, base });
+  }
+
+  /** Whether a landing of the thread runs, and the commit it merged as. Not once it is undone. */
+  threadLanding(taskId: string): { running: boolean; merged: string | null } {
+    const last = this.records.ofThread(taskId).at(-1);
+    const stands = last?.state === 'landed' && !last.back && !last.undo;
+    return {
+      running: !!this.records.running(taskId),
+      merged: stands ? last.mergeCommit : null,
+    };
   }
 
   /** Why these rules let nothing merge although they say so, or null. */
@@ -660,9 +750,9 @@ export class LandingService {
           level: policy.level,
           into: clean(`${policy.base} of ${named(policy.repository)}`, MAX_PASS_DESTINATION),
           rules: policyDigest(policy),
-          held: paused
-            ? clean(`${PAUSED[paused.by]} ${paused.reason}`, 300)
-            : this.moved(id, policy),
+          held:
+            this.noNights() ??
+            (paused ? clean(`${PAUSED[paused.by]} ${paused.reason}`, 300) : this.moved(id, policy)),
           loops: store.recipeSchedules(id).schedules.flatMap((schedule) => {
             const { recipeId, versionHash, nextAt: next } = schedule;
             const recipe = store.recipeVersion(recipeId, schedule.version)?.recipe;
@@ -673,6 +763,14 @@ export class LandingService {
         },
       ];
     });
+  }
+
+  /** Why the organization of this computer lets no night pass open, or null. */
+  private noNights(): string | null {
+    const rules = this.records.organization()?.rules;
+    return rules?.landing.nightPass === false
+      ? `${rules.organization} does not allow night passes.`
+      : null;
   }
 
   private passAnswer(): CommandResult {
@@ -802,10 +900,7 @@ export class LandingService {
         state: event.state,
         takenBack: !!landing.back?.mergeCommit,
         // The state says this much already.
-        line: clean(
-          `${event.text.replace(/^Landing (?:is held for you|stopped)\. /, '')}${scanWords(landing)}`,
-          600,
-        ),
+        line: clean(`${plainLine(event.text)}${scanWords(landing)}`, 600),
         url: landing.pr?.url ?? null,
       })),
       moreChanges: Math.max(0, changes.length - MAX_AWAY_LINES),
@@ -824,7 +919,12 @@ export class LandingService {
     // The rules hold for the repository the remote names now, whatever the request says.
     const pinned = this.pinned(asked);
     if ('outcome' in pinned) return pinned;
-    const policy = { ...pinned, repository: this.repositoryOf(projectId, asked.remote) };
+    const typed = { ...pinned, repository: this.repositoryOf(projectId, asked.remote) };
+    const organization = this.records.organization();
+    const refusal = typed.level === 'off' ? null : overRules(typed, organization);
+    if (refusal) return blocked('landing-organization', refusal);
+    const rules = organization?.rules;
+    const policy = rules ? underOrganization(typed, rules) : typed;
     const { policy: now } = this.records.policy(projectId);
     const merges = landingReaches(policy.level, 'merge');
     const looser = landingLoosens(now, policy);
@@ -836,7 +936,7 @@ export class LandingService {
       if (merges && confirm !== 'explicit')
         return blocked(
           'landing-not-confirmed',
-          `This lets changes ${policy.level === 'deploy' ? 'merge and deploy' : 'merge'} with no person reading them. Confirm it to save.`,
+          `This lets changes ${policy.level === 'deploy' ? 'merge and deploy' : 'merge'} under these rules. ${policy.limits.spotCheck === 1 ? 'Each change waits for you.' : 'Changes can land without a person reading them.'} Confirm it to save.`,
         );
     }
     // The yes is for the repository the question named. The remote can move while it stands open.
@@ -853,7 +953,11 @@ export class LandingService {
       const problem = checkCommandProblem(command, root);
       if (problem) return blocked('landing-check-refused', `${clean(command, 80)}: ${problem}`);
     }
-    this.records.putPolicy(projectId, policy, this.deps.now());
+    // What the organization adds is not the person's own, so it goes when the organization drops it.
+    const own = typed.hold.filter((path) => !rules?.landing.hold?.includes(path));
+    if (own.length > MAX_LANDING_PATHS)
+      return blocked('landing-too-many-paths', `Name ${MAX_LANDING_PATHS} paths at most.`);
+    this.records.putPolicy(projectId, { ...typed, hold: own }, this.deps.now());
     const digest = policyDigest(policy);
     if (agreed) this.confirmed.set(projectId, digest);
     else this.confirmed.delete(projectId);
@@ -1011,6 +1115,8 @@ export class LandingService {
   private open(taskId: string, by: Landing['startedBy']): CommandResult | null {
     const task = this.deps.store.get<Task>('task', taskId);
     if (!task) return blocked('task-not-found', 'Choose a registered task.');
+    const problem = this.records.organization()?.problem;
+    if (problem) return blocked('landing-organization', problem);
     const { policy } = this.records.policy(task.projectId);
     if (policy.level === 'off')
       return blocked('landing-off', 'Choose how far changes may land in the project settings.');
@@ -1120,15 +1226,22 @@ export class LandingService {
       files: facts.copy.files ? facts.copy.paths : (goesOn?.files ?? null),
       behind: null,
       scan: null,
+      picked: false,
     };
     this.records.put(
       landing,
       `${STARTED[by]}. It may go as far as ${LEVEL_WORDS[policy.level]}.`,
-      startFacts(landing, this.deps.threads().landingAsked(taskId), run, this.yes(landing)),
+      startFacts(
+        landing,
+        this.deps.threads().landingAsked(taskId),
+        run,
+        this.yes(landing),
+        this.records.organization(),
+      ),
     );
     this.show(landing);
     this.cutOff.delete(taskId);
-    this.memory.set(landing.id, { unread: 0, blocked: 0, silent: 0, sent: 0 });
+    this.memory.set(landing.id, fresh());
     queueMicrotask(() => this.kick(landing.id));
     return null;
   }
@@ -1255,11 +1368,12 @@ export class LandingService {
       reason: why.reason && clean(why.reason, 300),
       findings: why.findings ?? [],
       streak: stop ? 'stop' : failed ? 'failed' : null,
+      picked: why.picked ?? false,
     };
     const stops = `${STREAK} changes in a row did not pass, so landing is paused in this project.`;
     const line =
       state === 'landed'
-        ? landedLine(ended)
+        ? landedLine(ended, this.byHand(ended) && this.spotted(ended))
         : `Landing ${state === 'held' ? 'is held for you' : 'stopped'}. ${ended.reason ?? ''}${stop ? ` ${stops}` : ''}`.trim();
     this.records.put(ended, clean(line, 600));
     if (stop) this.putPause(landing.projectId, 'landing', `${stops} The last: ${why.reason ?? ''}`);
@@ -1318,9 +1432,9 @@ export class LandingService {
   private remember(id: string): Memory {
     const known = this.memory.get(id);
     if (known) return known;
-    const fresh = { unread: 0, blocked: 0, silent: 0, sent: 0 };
-    this.memory.set(id, fresh);
-    return fresh;
+    const memory = fresh();
+    this.memory.set(id, memory);
+    return memory;
   }
 
   private wait(id: string, milliseconds: number) {
@@ -1408,6 +1522,8 @@ export class LandingService {
 
   /** What ends a landing whatever its step: the policy, a pause, the remote or the person. */
   private why(landing: Landing): string | null {
+    const problem = this.records.organization()?.problem;
+    if (problem) return problem;
     const { policy } = this.records.policy(landing.projectId);
     // The steps read the copy of the rules in the landing's own record, so it has to match too.
     if (![policy, landing.policy].every((rules) => underPolicy(landing, rules)))
@@ -1490,7 +1606,7 @@ export class LandingService {
         this.deps.store.transaction(() => this.deps.threads().landingLine(taskId, line));
       return true;
     }
-    const names = this.deps.threads().landingNames(taskId);
+    const names = this.names(taskId);
     const unnamed =
       names && this.deps.store.recipeRunOf(taskId)?.origin === 'schedule'
         ? files.filter((file) => !sharedFile([file], names))
@@ -1530,7 +1646,8 @@ export class LandingService {
       return `The merge is done, and ${landing.step === 'deploy' ? 'the deploy' : 'the checks after it'} did not finish in ${minutes} minutes.`;
     if (landing.step === 'merge' && this.out(landing))
       return `GitHub did not say in ${minutes} minutes whether it merged pull request #${landing.pr?.number}. Look at it there.`;
-    return `It took longer than ${minutes} minutes.`;
+    const unsent = this.memory.get(landing.id)?.unsent;
+    return `It took longer than ${minutes} minutes.${unsent ? ` ${unsent}` : ''}`;
   }
 
   /** The landing's name on a write, with everything that may stop it read again at the last moment. */
@@ -1649,6 +1766,7 @@ export class LandingService {
             item.command,
             describeCheck(item, facts.scratch).resolved,
           ]),
+          lists: this.lists(landing.projectId),
         });
         // What the rules keep for the person costs no turn, so they come before the review.
         if (judged.findings.length) {
@@ -1924,11 +2042,33 @@ export class LandingService {
     merged = commit,
   ): Promise<string | null> {
     const { policy, projectId } = landing;
-    const hook = policy.hooks[gate];
-    if (!hook) return null;
+    const rules = this.records.organization()?.rules;
+    const own = policy.hooks[gate];
+    const theirs = rules?.landing.hooks?.[gate];
+    const hooks = [
+      ...(theirs
+        ? [
+            {
+              hook: theirs,
+              its: `The ${gate} hook of ${rules.organization}`,
+              changed: `is not the file its rules name. Ask the people who look after ${theirs.path}.`,
+            },
+          ]
+        : []),
+      ...(own
+        ? [
+            {
+              hook: own,
+              its: `Your ${gate} hook`,
+              changed: `is not the file you saved these rules with. Look at ${own.path}, then save the rules again.`,
+            },
+          ]
+        : []),
+    ];
+    if (!hooks.length) return null;
     const path = this.deps.projectPath(projectId) as string;
     const { files } = readChange(path, onto, commit);
-    const stop = await this.hooks.ask(gate, hook, {
+    const question = {
       landing: landing.id,
       title: landing.title,
       project: { name: this.deps.store.get<Project>('project', projectId)?.name ?? '', path },
@@ -1944,9 +2084,13 @@ export class LandingService {
       takesBack: landing.back !== null,
       nightPass: !!this.passes.covers(projectId, policy),
       record: this.records.newest(projectId),
-    });
-    if (!stop) this.move(landing.id, {}, `Your ${gate} hook let it go on.`, hookFacts(hook));
-    return stop;
+    };
+    for (const { hook, its, changed } of hooks) {
+      const stop = await this.hooks.ask(gate, hook, { its, changed }, question);
+      if (stop) return stop;
+      this.move(landing.id, {}, `${its} let it go on.`, hookFacts(hook));
+    }
+    return null;
   }
 
   /**
@@ -2031,7 +2175,12 @@ export class LandingService {
       landing.title,
       repositoryPolicy(this.deps.store, landing.projectId).subjectMax,
     );
-    const body = pullRequestText(landing, facts, this.records.newest(landing.projectId));
+    const body = pullRequestText(
+      landing,
+      facts,
+      this.records.newest(landing.projectId),
+      this.deps.store.recipeRunOf(landing.taskId)?.issue,
+    );
     const effect = await this.write(landing, {
       target: {
         repo,
@@ -2151,6 +2300,9 @@ export class LandingService {
       ? await this.scanned(landing, landing.onto as string, landing.commit as string)
       : 'No scanner read this change, so its pull request waits for you.';
     if (unread) return this.end(id, 'held', { reason: unread });
+    const unsent = this.log.required() ? await this.log.send() : null;
+    memory.unsent = unsent;
+    if (unsent) return again();
     const stop = await this.hook(
       landing,
       'merge',
@@ -2158,6 +2310,11 @@ export class LandingService {
       landing.commit as string,
     );
     if (stop) return this.end(id, 'held', { reason: stop });
+    if (this.picked(landing))
+      return this.end(id, 'held', {
+        reason: `Every gate let it through, and it was picked for a spot check. Read pull request #${landing.pr?.number}, then press Try again to merge it.`,
+        picked: true,
+      });
     const moved = this.move(id, { step: 'merge' }, said);
     if (!moved) return;
     const effect = await this.write(moved, {
@@ -2187,6 +2344,45 @@ export class LandingService {
       return again();
     }
     this.end(id, 'held', { reason: `The merge did not go through. ${effect.refused}` });
+  }
+
+  /**
+   * Whether a person reads this change first, although every gate let it through. It is drawn last,
+   * so nobody can know before that, and again for each new commit. A change that was picked stays
+   * picked until the person starts it. What a repair wrote after that start they have not read.
+   */
+  private picked(landing: Landing): boolean {
+    const { id, commit, policy } = landing;
+    const { spotCheck } = policy.limits;
+    if (!spotCheck || this.byHand(landing)) return false;
+    const memory = this.remember(id);
+    if (memory.drawn?.commit !== commit) {
+      const draw = this.deps.draw ?? ((oneIn) => randomInt(oneIn) === 0);
+      memory.drawn = { commit, picked: this.spotted(landing) || draw(spotCheck) };
+    }
+    return memory.drawn.picked;
+  }
+
+  /** The person started it, and no repair wrote to it since. */
+  private readonly byHand = ({ startedBy, repairs }: Landing) => startedBy === 'person' && !repairs;
+
+  /** Whether an earlier landing of the same change was picked for a spot check. */
+  private spotted({ id, taskId }: Landing): boolean {
+    const before = this.records.ofThread(taskId).filter((entry) => entry.id !== id);
+    return before
+      .slice(before.findLastIndex(({ mergeCommit }) => mergeCommit) + 1)
+      .some(({ picked }) => picked);
+  }
+
+  /** The files that loops of the project take their work from, whatever state each loop is in. */
+  private lists(projectId: string): Set<string> {
+    const { store } = this.deps;
+    return new Set(
+      store.recipeSchedules(projectId).schedules.flatMap(({ recipeId, version }) => {
+        const work = store.recipeVersion(recipeId, version)?.recipe.work;
+        return work?.kind === 'checklist' ? [work.path] : [];
+      }),
+    );
   }
 
   /**
@@ -2898,6 +3094,15 @@ const later = (at: string, minutes: number) =>
 const fixesLeft = ({ policy, fixes }: Landing) =>
   !landingReaches(policy.level, 'merge') || fixes < MERGING_REPAIRS;
 
+/** Why the organization of this computer does not let these rules be saved, or null. */
+function overRules(policy: LandingPolicy, organization: OrganizationRead | null): string | null {
+  if (!organization?.rules) return organization?.problem ?? null;
+  const over = overOrganization(policy, organization.rules);
+  return over.length
+    ? `${organization.rules.organization} sets rules on this computer that these are looser than. ${over.map(({ label, says }) => `${label}: ${says}`).join('. ')}.`
+    : null;
+}
+
 /** Whether a commit the first policy let through met the second one's gates too. */
 function sameGates(first: LandingPolicy, second: LandingPolicy): boolean {
   const gates = ({ level: _l, workflow: _w, scheduled: _s, limits, ...rest }: LandingPolicy) =>
@@ -2907,7 +3112,7 @@ function sameGates(first: LandingPolicy, second: LandingPolicy): boolean {
       workflow: null,
       scheduled: false,
       hooks: NO_LANDING_HOOKS,
-      limits: { ...limits, repairs: 0, minutes: 5, perDay: 1, usageLeft: 0 },
+      limits: { ...limits, repairs: 0, minutes: 5, perDay: 1, usageLeft: 0, spotCheck: 0 },
     });
   return gates(first) === gates(second);
 }

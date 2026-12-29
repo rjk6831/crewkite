@@ -67,6 +67,7 @@ import {
 
 export { XAI_TURNS_KEPT, type XaiSetup, XaiSetupSchema } from './xai-setup.ts';
 
+import { AssemblyLineReadSchema, ReadAssemblyLinePayloadSchema } from './assembly-line.ts';
 import { AwayReadSchema, ReadAwayPayloadSchema, SetAwayPayloadSchema } from './away.ts';
 import {
   AnswerCaptainSuggestionPayloadSchema,
@@ -3214,6 +3215,7 @@ export const CommandSchema = z.discriminatedUnion('command', [
   mutate('ResumeLanding', ResumeLandingPayloadSchema),
   mutate('UndoLanding', UndoLandingPayloadSchema),
   read('ReadLandingRecord', ReadLandingRecordPayloadSchema),
+  read('ReadAssemblyLine', ReadAssemblyLinePayloadSchema),
   read('ReadRemoteEffects', ReadRemoteEffectsPayloadSchema),
   mutate('ProposeRemoteEffect', ProposeRemoteEffectPayloadSchema),
   mutate('ConfirmRemoteEffect', ConfirmRemoteEffectPayloadSchema),
@@ -4162,6 +4164,7 @@ export const ReadDataSchema = z.discriminatedUnion('kind', [
   RepositoryPolicyReadSchema.extend({ kind: z.literal('repository-policy') }),
   LandingReadSchema.extend({ kind: z.literal('landing') }),
   LandingRecordCheckSchema.extend({ kind: z.literal('landing-record') }),
+  AssemblyLineReadSchema.extend({ kind: z.literal('assembly-line') }),
   RemoteEffectPreviewSchema.extend({ kind: z.literal('remote-effect') }),
   RemoteEffectsReadSchema.extend({ kind: z.literal('remote-effects') }),
   ReviewCommentsReadSchema.extend({ kind: z.literal('review-comments') }),
@@ -4480,6 +4483,7 @@ export type FakeWorkerInput = z.infer<typeof FakeWorkerInputSchema>;
 export type FakeWorkerEvent = z.infer<typeof FakeWorkerEventSchema>;
 export * from './acceptance.ts';
 export * from './analytics.ts';
+export * from './assembly-line.ts';
 export * from './away.ts';
 export { canonicalJson } from './canonical.ts';
 export * from './captain.ts';
@@ -4504,6 +4508,7 @@ export * from './graph-catalog.ts';
 export * from './graph-policy.ts';
 export * from './history-search.ts';
 export * from './landing.ts';
+export * from './landing-organization.ts';
 export * from './mcp.ts';
 export * from './night-pass.ts';
 export * from './notes.ts';

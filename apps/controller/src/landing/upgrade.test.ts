@@ -48,9 +48,26 @@ const AWAY_1_2 = {
   ...{ refused: [], moreRefused: 0, restarts: 0, carried: [], sandbox: { sites: [] } },
 };
 
+const RULES_1_3 = {
+  ...{ ...RULES_1_2, dependencies: 'known' },
+  hooks: { push: null, merge: { path: '/opt/hooks/freeze', sha256: 'f'.repeat(64) }, deploy: null },
+  scanner: { path: '/opt/hooks/scan', sha256: '9'.repeat(64) },
+};
+const LANDING_1_3 = {
+  ...{ ...LANDING_1_2, startedBy: 'pass', line: { since: at, turn: at }, streak: null },
+  back: {
+    ...{ why: 'verify failed on main.', onto: 'd'.repeat(40), commit: 'e'.repeat(40) },
+    ...{ pr: null, mergeCommit: null, run: null },
+  },
+  ...{ files: ['src/sum.mjs'], behind: null },
+  scan: { commit: 'c'.repeat(40), tree: '8'.repeat(40), result: 'passed' },
+};
+const AWAY_1_3 = { ...AWAY_1_2, nightPass: ['Demo shop'] };
+
 /** What each release before this one saved, and the last database step it had. */
 const RELEASES = [
   { release: '1.2.0', schema: 42, rules: RULES_1_2, landing: LANDING_1_2, away: AWAY_1_2 },
+  { release: '1.3.0', schema: 43, rules: RULES_1_3, landing: LANDING_1_3, away: AWAY_1_3 },
 ];
 
 /** Every row of the tables these records live in. */
@@ -99,7 +116,8 @@ for (const saved of RELEASES)
     const records = new LandingRecords(store);
     const { policy } = records.policy(PROJECT);
     // The rules from before the scanner let changes merge. Without one they reach a pull request.
-    assert.partialDeepStrictEqual(policy, { ...saved.rules, level: 'pull-request' });
+    const level = 'scanner' in saved.rules ? 'merge' : 'pull-request';
+    assert.partialDeepStrictEqual(policy, { ...saved.rules, level });
     assert.partialDeepStrictEqual(records.get(LANDING), { ...saved.landing, policy: saved.rules });
     assert.equal(records.events(LANDING).length, 1);
     const away = store.away();

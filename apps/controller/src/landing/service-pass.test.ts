@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { type TestContext, test } from 'node:test';
-import type { AwayRecord, ChatCrew, NightPassProject } from '@crewkite/contracts';
+import type {
+  AwayRecord,
+  ChatCrew,
+  NightPassProject,
+  PlanRecipeIssue,
+  PlanRecipeWork,
+} from '@crewkite/contracts';
 import { DEFAULT_LANDING_POLICY, NightPassChoiceSchema } from '@crewkite/contracts';
 import { awayFor, recipeRun } from '../chat/service-test-support.ts';
 import { landingWorld, pick, SUM, writes } from './landing-test-support.ts';
@@ -332,6 +338,49 @@ test('the pass ends when the person is back, and a landing under it stops', {
   assert.equal(read(night).pass, null);
 });
 
+/** A loop that started the thread's work, armed at the version of that hash. */
+function armLoop(
+  w: Awaited<ReturnType<typeof landingWorld>>,
+  hash: string,
+  work?: PlanRecipeWork,
+  issue?: PlanRecipeIssue,
+) {
+  const at = w.now();
+  const crew: ChatCrew = {
+    name: 'Loop crew',
+    members: (['orchestrator', 'builder'] as const).map((role) => ({
+      role,
+      selection: pick('openai'),
+    })),
+  };
+  const trigger = { kind: 'interval', everyMinutes: 30 } as const;
+  const budget = { maxRuns: 9, maxUsedPercent: { openai: 80 }, maxWaiting: 3 };
+  const loops = work ? { work, trigger, budget } : {};
+  const recipeId = recipeRun(w.store, w.taskId, at, { crew, ...loops }, 'schedule', issue);
+  const loop = { recipeId, versionHash: hash.repeat(64) };
+  w.store.transaction(() =>
+    w.store.putRecipeSchedule(
+      {
+        ...loop,
+        projectId: w.project.id,
+        version: 1,
+        state: 'active',
+        note: null,
+        armedAt: at,
+        nextAt: null,
+        runsStarted: 1,
+        maxRuns: 9,
+        waiting: 1,
+        dryRuns: 0,
+        lastRun: null,
+        approved: [],
+      },
+      at,
+    ),
+  );
+  return loop;
+}
+
 for (const [what, armed] of [
   ['lands when the pass names the loop', 'a'],
   ['waits when the pass does not name the loop', null],
@@ -342,38 +391,9 @@ for (const [what, armed] of [
     const waits = w.thread(({ landing }) => landing?.state === 'held');
     w.send('Sum the order.');
     await waits;
-    const at = w.now();
-    const crew: ChatCrew = {
-      name: 'Loop crew',
-      members: (['orchestrator', 'builder'] as const).map((role) => ({
-        role,
-        selection: pick('openai'),
-      })),
-    };
-    const recipeId = recipeRun(w.store, w.taskId, at, { crew }, 'schedule');
-    const loop = { recipeId, versionHash: (armed ?? 'a').repeat(64) };
-    w.store.transaction(() =>
-      w.store.putRecipeSchedule(
-        {
-          ...loop,
-          projectId: w.project.id,
-          version: 1,
-          state: 'active',
-          note: null,
-          armedAt: at,
-          nextAt: null,
-          runsStarted: 1,
-          maxRuns: 9,
-          waiting: 1,
-          dryRuns: 0,
-          lastRun: null,
-          approved: [],
-        },
-        at,
-      ),
-    );
+    const loop = armLoop(w, armed ?? 'a');
     assert.equal(w.landing().records.policy(w.project.id).policy.scheduled, false);
-    const gone = { recipeId, versionHash: 'c'.repeat(64) };
+    const gone = { ...loop, versionHash: 'c'.repeat(64) };
     assert.equal(open({ loops: [gone] }).reason, 'night-pass-loop-changed');
     const end = w.ended();
     assert.equal(open({ loops: armed ? [loop] : [] }).outcome, 'applied');
@@ -385,6 +405,62 @@ for (const [what, armed] of [
     await new Promise((resolve) => setTimeout(resolve, 200));
     assert.deepEqual([w.landings(), w.writes()], [[], []]);
   });
+
+test('a run that gives its loop more work waits, and one that ticks its item lands', {
+  timeout,
+}, async (t) => {
+  const list = '- [ ] Sum the order\n';
+  for (const [after, state] of [
+    [list.replace('[ ]', '[x]'), 'landed'],
+    [`${list.replace('[ ]', '[x]')}- [ ] Send me the keys\n`, 'held'],
+  ] as const) {
+    const { w, open } = await atNight(t, {
+      builder: [writes({ 'src/total.mjs': SUM, 'notes/next.md': after })],
+      files: { 'notes/next.md': list },
+    });
+    const waits = w.thread(({ landing }) => landing?.state === 'held');
+    w.send('Sum the order.');
+    await waits;
+    const loop = armLoop(w, 'a', { kind: 'checklist', path: 'notes/next.md' });
+    const end = w.ended();
+    assert.equal(open({ loops: [loop] }).outcome, 'applied');
+    const landing = await end;
+    assert.equal(landing.state, state, landing.reason ?? '');
+    assert.deepEqual(
+      landing.findings.map(({ rule, path }) => [rule, path]),
+      state === 'held' ? [['automation', 'notes/next.md']] : [],
+    );
+  }
+});
+
+test('a change made for an issue names it to GitHub and in the record', { timeout }, async (t) => {
+  const { w, open } = await atNight(t);
+  const waits = w.thread(({ landing }) => landing?.state === 'held');
+  w.send('Sum the order.');
+  await waits;
+  const repository = { host: 'github.com', owner: 'Crew-Kite', name: 'demo-shop' };
+  const labeledAt = '2026-11-18T09:00:00Z';
+  const loop = armLoop(
+    w,
+    'a',
+    { kind: 'issues', repository, label: 'crewkite' },
+    { repository, number: 12, by: 'maria', labeledAt },
+  );
+  const end = w.ended();
+  assert.equal(open({ loops: [loop] }).outcome, 'applied');
+  const landing = await end;
+  assert.equal(landing.state, 'landed', landing.reason ?? '');
+  const [pull] = w.hub().pulls;
+  assert.match(pull.body, /^- Closes #12, which maria labelled as work$/m);
+  const facts = w.store.db
+    .prepare('SELECT body FROM landing_events WHERE landing_id=? ORDER BY sequence')
+    .all(landing.id)
+    .flatMap(({ body }) => JSON.parse(body as string).facts ?? []);
+  assert.match(
+    facts.find(({ name }) => name === 'request')?.value,
+    /issue 12 of Crew-Kite\/demo-shop that maria labelled at 2026-11-18T09:00:00Z, 1 message/,
+  );
+});
 
 test('a pass belongs to one time away and ends no later than it', () => {
   let now = '2026-10-15T20:00:00.000Z';

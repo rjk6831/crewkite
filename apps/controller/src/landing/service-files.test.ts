@@ -160,6 +160,40 @@ test("a file a loop's plan never named is held when another change works on it",
   assert.equal((await first).state, 'landed');
 });
 
+test('a loop may tick its item while another change works on the same list', {
+  timeout,
+}, async (t) => {
+  // Each run ticks its item, and the two items stand far enough apart to merge.
+  const list = (ship: string, print: string) =>
+    `# Shop\n\n- [${ship}] Ship the order\n\n## Later\n\nThese can wait.\n\n- [${print}] Print the order\n`;
+  const w = await landingWorld(t, {
+    title: 'Print the order',
+    builder: [
+      writes({ 'TODO.md': list(' ', 'x') }),
+      plan(['src/ship.mjs']),
+      writes({ 'src/ship.mjs': 'export const ship = 5;\n', 'TODO.md': list('x', ' ') }),
+    ],
+    reviewer: Array.from({ length: 6 }, () => CLEAN),
+    files: { 'src/total.mjs': START, 'TODO.md': list(' ', ' ') },
+    policy: { scheduled: true },
+  });
+  const first = w.ended();
+  const here = w.stopAt('pulls/7/reviews');
+  w.send('Print the order.');
+  const go = await here;
+  const loop = w.beside('Ship the order', crew);
+  // The loop began first, and its plan does not name the list it works through.
+  const work = { kind: 'checklist', path: 'TODO.md' } as const;
+  recipeRun(w.store, loop.taskId, '2026-01-01T00:00:00.000Z', { ...LOOP, work }, 'schedule');
+  loop.send('Ship the order.');
+  await w.until(() => loop.landing()?.files?.includes('TODO.md') === true);
+  go();
+  assert.equal((await first).state, 'landed');
+  const two = await loop.ended();
+  assert.equal(two.state, 'landed', two.reason ?? '');
+  assert.equal(`${git(w.bare, 'show', 'main:TODO.md')}\n`, list('x', 'x'));
+});
+
 test('a part that names no file waits for every earlier change, and only for those', {
   timeout,
 }, async (t) => {

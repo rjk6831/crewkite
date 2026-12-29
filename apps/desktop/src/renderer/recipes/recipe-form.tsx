@@ -31,6 +31,8 @@ import {
   offLines,
   type Problem,
   ROLE_ORDER,
+  repositoryOf,
+  repositoryText,
   shapeWords,
 } from './model.ts';
 
@@ -669,7 +671,6 @@ export function RecipeForm({
               <Select
                 id={`${ids}-work`}
                 value={draft.work.kind}
-                aria-describedby={off.work && !has('work') ? `${ids}-work-off` : undefined}
                 onChange={(event) =>
                   change((next) => {
                     if (event.target.value === 'long-run') {
@@ -682,7 +683,9 @@ export function RecipeForm({
                       next.work =
                         event.target.value === 'checklist'
                           ? { kind: 'checklist', path: '' }
-                          : { kind: 'request', text: '' };
+                          : event.target.value === 'issues'
+                            ? { kind: 'issues', repository: repositoryOf(''), label: 'crewkite' }
+                            : { kind: 'request', text: '' };
                     }
                   })
                 }
@@ -698,20 +701,14 @@ export function RecipeForm({
                 >
                   Long run
                 </option>
-                <option value="checklist" disabled={off.work !== null}>
+                <option value="checklist" disabled={draft.shape !== 'change'}>
                   A checklist file
+                </option>
+                <option value="issues" disabled={draft.shape !== 'change'}>
+                  GitHub issues with a label
                 </option>
               </Select>
             </span>
-            {/* After a save attempt the same sentence shows as the field's problem. */}
-            {off.work && !has('work') && (
-              <p
-                id={`${ids}-work-off`}
-                className={draft.work.kind === 'checklist' ? 'rc-problem' : 'rc-note'}
-              >
-                {off.work}
-              </p>
-            )}
             {draft.work.kind === 'request' ? (
               <textarea
                 className="rc-text"
@@ -835,6 +832,53 @@ export function RecipeForm({
                   Add feature
                 </button>
               </div>
+            ) : draft.work.kind === 'issues' ? (
+              <>
+                <div className="rc-issues">
+                  <label>
+                    Repository
+                    <input
+                      className="rc-command"
+                      type="text"
+                      aria-invalid={has('work') || undefined}
+                      aria-describedby={describedBy(describe('work'), `${ids}-issues-hint`)}
+                      placeholder="owner/name"
+                      spellCheck={false}
+                      maxLength={300}
+                      value={repositoryText(draft.work.repository)}
+                      onChange={(event) =>
+                        change((next) => {
+                          if (next.work?.kind === 'issues')
+                            next.work.repository = repositoryOf(event.target.value);
+                        })
+                      }
+                    />
+                  </label>
+                  <label>
+                    Label
+                    <input
+                      className="rc-command"
+                      type="text"
+                      aria-invalid={has('work') || undefined}
+                      aria-describedby={describedBy(describe('work'), `${ids}-issues-hint`)}
+                      spellCheck={false}
+                      maxLength={50}
+                      value={draft.work.label}
+                      onChange={(event) =>
+                        change((next) => {
+                          if (next.work?.kind === 'issues') next.work.label = event.target.value;
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+                <p id={`${ids}-issues-hint`} className="rc-note">
+                  Each run takes the oldest open issue with this label. An issue counts when a
+                  person who can write to the repository labelled it and its text has not changed
+                  since. One label starts one run. CrewKite reads issues through your gh sign-in and
+                  writes nothing on them.
+                </p>
+              </>
             ) : (
               <>
                 <input
@@ -853,7 +897,10 @@ export function RecipeForm({
                   }
                 />
                 <p id={`${ids}-checklist-hint`} className="rc-note">
-                  The run takes the first unchecked item and proposes ticking it.
+                  Each run takes the first open item of the committed file, such as{' '}
+                  <code>- [ ] Add a CSV export</code>, and ticks it in its change. Whoever can
+                  change this file on your branch gives the loop its work. Keep it to headings, text
+                  and plain lists.
                 </p>
               </>
             )}

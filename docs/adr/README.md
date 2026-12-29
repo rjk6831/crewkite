@@ -95,6 +95,13 @@ Each record states one decision, the context that forced it, why I chose it and 
 | [0095](0095-a-new-package-lands-when-github-knows-no-hole-in-it.md) | A new package lands when GitHub knows no hole in it | Proposed |
 | [0096](0096-each-line-of-the-record-carries-the-one-before-it.md) | Each line of the record carries the one before it | Proposed |
 | [0097](0097-my-own-programs-can-stop-a-landing.md) | My own programs can stop a landing | Proposed |
+| [0098](0098-a-loop-works-through-a-list-i-committed.md) | A loop works through a list I committed | Proposed |
+| [0099](0099-a-label-makes-an-issue-work.md) | A label makes an issue work | Proposed |
+| [0100](0100-the-assembly-line-is-read-from-the-records.md) | The assembly line is read from the records | Proposed |
+| [0101](0101-a-share-of-the-changes-waits-for-me.md) | A share of the changes waits for me | Proposed |
+| [0102](0102-an-organization-signs-the-loosest-rules.md) | An organization signs the loosest rules | Proposed |
+| [0103](0103-the-record-goes-to-the-organizations-log.md) | The record goes to the organization's log | Proposed |
+| [0104](0104-a-loop-starts-from-the-newest-main.md) | A loop starts from the newest main | Proposed |
 | [0105](0105-hold-a-release-for-security-and-switch-off-what-is-not-ready.md) | Hold a release for security and switch off what is not ready | Accepted |
 | [0106](0106-start-google-and-grok-under-rules-of-crewkite-at-night.md) | Start Google and Grok under rules of CrewKite at night | Proposed |
 | [0107](0107-use-a-projects-own-settings-after-a-yes.md) | Use a project's own settings after a yes | Proposed |

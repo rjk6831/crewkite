@@ -24,6 +24,7 @@ const RULES_1_2 = {
   ...{ dependencies: 'hold', scheduled: false, workflow: null },
   limits: { repairs: 2, minutes: 60, perDay: 5, files: 40, lines: 1000, usageLeft: 20 },
 };
+const NO_HOOKS = { hooks: { push: null, merge: null, deploy: null } };
 const SAVE = 'cmd_01M50838M00000000000000091';
 const PAUSE = 'cmd_01M50838M00000000000000092';
 const PAUSED = 'b4c3d3e5ef8d62a068b15e4e024ceb61e2880d2b44757ce62065b2300dc63d66';
@@ -32,7 +33,16 @@ const RELEASES = [
     release: '1.2.0',
     rules: RULES_1_2,
     saved: '915361ee4802c22f0eeaade7208247a2debbcb2bcad9c729446c155d4b815ef4',
-    answer: {},
+  },
+  {
+    release: '1.3.0',
+    rules: { ...RULES_1_2, ...NO_HOOKS, scanner: { path: '/usr/bin/true', sha256: null } },
+    saved: '9e96c53d55e9efdd11ee2b1ac391a2761b8ad340b163a923f986df9c7219e892',
+  },
+  {
+    release: '1.3.0 without a scanner',
+    rules: { ...RULES_1_2, level: 'pull-request', ...NO_HOOKS, scanner: null },
+    saved: '92e4c78cc142824d5d5d1a8645479e23795a4d2a2e452f0230978a8102057ca9',
   },
 ];
 
@@ -42,7 +52,7 @@ const request = <Key extends string>(key: Key, command: string, payload: object)
 });
 
 /** A home with the two answers an earlier release saved, open in this one. */
-function upgraded(t: TestContext, { rules, saved, answer }: (typeof RELEASES)[number]) {
+function upgraded(t: TestContext, { rules, saved }: (typeof RELEASES)[number]) {
   const directory = mkdtempSync(join(tmpdir(), 'ck-landing-replay-'));
   const home = join(directory, 'home');
   const first = new Controller({ home });
@@ -51,7 +61,7 @@ function upgraded(t: TestContext, { rules, saved, answer }: (typeof RELEASES)[nu
   store.applyMigrations(fileURLToPath(new URL('../../migrations/', import.meta.url)));
   const read = {
     ...{ kind: 'landing', projectId: PROJECT, policy: rules, updatedAt: at, paused: null },
-    ...{ unconfirmed: null, repository, remoteMoved: null, landings: [], ...answer },
+    ...{ unconfirmed: null, repository, remoteMoved: null, landings: [] },
   };
   const reason = 'You paused landing.';
   const paused = { scope: PROJECT, at: '2026-10-15T17:00:10.000Z', reason, by: 'person' };
@@ -103,6 +113,7 @@ for (const saved of RELEASES)
       save({ ...rules, limits: { ...rules.limits, perDay: 6 } }),
       save({ ...rules, hooks: { push: null, merge: other, deploy: null } }),
       save({ ...rules, scanner: other }),
+      save({ ...rules, limits: { ...rules.limits, spotCheck: 4 } }),
       save(rules, {}),
       { ...save(rules), expectedRevision: 1 },
       pause(null),
@@ -124,8 +135,10 @@ test('a merge from before the upgrade stays known, and its rules read as they we
   await parked;
   const [landing] = w.landings();
   assert.ok(landing);
-  // The record as 1.2.0 wrote it, whose rules had no hooks and no scanner.
-  const { hooks: _hooks, scanner: _scanner, ...rules } = landing.policy;
+  // The record as 1.2.0 wrote it, whose rules had no hooks, no scanner and no spot check.
+  const { hooks, scanner, limits, ...rest } = landing.policy;
+  const { spotCheck: _spotCheck, ...before } = limits;
+  const rules = { ...rest, limits: before };
   const body = { ...landing, policy: rules, policyDigest: hashCanonical(rules) };
   w.store.db.prepare('UPDATE landings SET body=?').run(JSON.stringify(body));
   w.store.db.prepare('UPDATE landing_policies SET body=?').run(JSON.stringify(rules));
@@ -142,5 +155,9 @@ test('a merge from before the upgrade stays known, and its rules read as they we
   assert.equal(ended.mergeCommit, w.main());
   assert.equal(underPolicy(ended, ended.policy), true);
   assert.equal(underPolicy(ended, landing.policy), false);
+  assert.equal(underPolicy(ended, { ...ended.policy, limits: { ...limits, spotCheck: 4 } }), false);
   assert.equal(underPolicy(ended, DEFAULT_LANDING_POLICY), false);
+  // And as 1.3.0 wrote it, with hooks and a scanner.
+  const later = { ...ended, policyDigest: hashCanonical({ ...rules, hooks, scanner }) };
+  assert.equal(underPolicy(later, landing.policy), true);
 });

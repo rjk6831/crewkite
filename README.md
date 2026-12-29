@@ -150,9 +150,11 @@ Open Away in the sidebar, set the time you are back, at most 24 hours ahead, and
 
 The computer stays awake while a thread runs or a loop is due, and the app starts its controller again after a crash. Closing a laptop's lid still puts most computers to sleep. Leaving gives a thread no new permissions. In [1.1.4](docs/releases.md#version-114), you still accept, push and merge each change.
 
-### Try the 1.3.0 candidate
+### Try the 1.4.0 candidate
 
-The candidate includes the work I planned for 1.2. It changes the database. [Back up the folders your build uses](docs/preview.md#upgrade-from-114) before trying it. The [public packages](#install) are still at 1.1.4.
+The candidate includes the work I planned for 1.2 and 1.3. It changes the database. [Back up the folders your build uses](docs/preview.md#upgrade-from-114) before trying it. The [public packages](#install) are still at 1.1.4.
+
+A loop can take its next item from a committed checklist or a GitHub issue with a label you choose. The [Assembly line](docs/landing.md#the-assembly-line) shows where each change stopped and why. To read a share of the changes yourself, set a [spot check](docs/landing.md#spot-checks).
 
 In Settings > Project > [Landing](docs/landing.md), choose where a finished change stops. Start with a local branch or a pull request. An automatic merge also needs a scanner, an independent review and at least one check required on the base branch. Landing starts off. The tests use a simulated GitHub.
 
@@ -160,7 +162,7 @@ A [night pass](docs/landing.md#at-night) keeps the approval for the projects and
 
 Turn on [Captain](docs/adr/0088-captain-answers-from-a-board-and-waits-for-a-click.md) in Settings > App to see which threads need you across projects. The board uses the records on your computer. Asking a question sends a brief to the provider you pick. Every suggested action waits for your click.
 
-#### New turns while away in 1.3.0
+#### New turns while away in 1.4.0
 
 | Provider | While you are away |
 |----------|--------------------|
@@ -367,7 +369,7 @@ Each of these choices costs something. The [decision records](docs/adr/README.md
 | [Leave unknown usage unknown](docs/adr/0006-route-by-allowance-and-reset-windows.md) | A guessed gauge sends work to an account that has nothing left | A usage stop pauses the thread when a reading is missing |
 | [Recover from saved facts](docs/adr/0007-recover-from-durable-facts.md) | A provider that hits a limit may never write a summary | A handoff waits until the old provider is proven stopped |
 
-I ruled out a quick Windows port. CrewKite relies on POSIX process groups to stop everything a client started, on a Unix socket only your user can open, and on owner and permission checks before any client runs. Windows does each of these differently. The port is in progress, and I will ship it when it enforces what macOS and Linux enforce today.
+The Windows port uses job objects to stop a client and its children, a named pipe for the controller and file access checks on Windows. I have tested an unsigned x64 installer on a previous build. Windows has no CrewKite sandbox yet. There is no public Windows download for this candidate.
 
 ## Current limits
 

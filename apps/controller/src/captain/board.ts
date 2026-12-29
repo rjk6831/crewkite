@@ -16,21 +16,22 @@ import { oneLine } from '../chat/prompt.ts';
 import type { Store } from '../store/index.ts';
 
 // Captain's board: where every project's threads stand, read from the records the controller
-// already keeps. No model takes part and nothing is written, so a board costs no usage.
+// already keeps. No model takes part and nothing is written, so a board costs no usage. The
+// assembly line (landing/line.ts) reads the same rows.
 
 /** The parts of a thread the board reads. The whole record can hold long check output. */
-type Row = {
+export type ThreadRow = {
   id: string;
   projectId: string;
   title: string;
   plan: ChatPlanState | null;
   thread: Pick<ChatThread, 'queuePaused' | 'startAt' | 'setPause' | 'lastAcceptance'> & {
+    flightMode: ChatThread['flightMode'];
+    landing: ChatThread['landing'] | null;
     queued: number;
     ask: boolean;
     held: boolean;
-    glide: boolean;
     merge: boolean;
-    landing: ChatThread['landing'] | null;
   };
   asking: boolean;
   open: boolean;
@@ -65,8 +66,11 @@ function openTurns(store: Store): Map<string, boolean> {
   return open;
 }
 
-/** Every thread that has run a turn, with its newest turn. A side question is never the newest. */
-function rows(store: Store): Row[] {
+/**
+ * Every thread of these projects that has run a turn, with its newest turn. A side question is
+ * never the newest.
+ */
+export function threadRows(store: Store, projects: readonly string[]): ThreadRow[] {
   const open = openTurns(store);
   return store.db
     .prepare(
@@ -78,9 +82,9 @@ function rows(store: Store): Row[] {
           'queuePaused', json(iif(json_extract(c.body,'$.queuePaused'),'true','false')),
           'ask', json(iif(json_extract(c.body,'$.checks.ask') IS NULL,'false','true')),
           'held', json(iif(json_extract(c.body,'$.ownershipUnknown'),'true','false')),
-          'glide', json(iif(json_extract(c.body,'$.flightMode')='glide','true','false')),
-          'merge', json(iif(json_extract(c.body,'$.pendingMerge') IS NULL,'false','true')),
+          'flightMode', coalesce(json_extract(c.body,'$.flightMode'),'manual'),
           'landing', json(json_extract(c.body,'$.landing')),
+          'merge', json(iif(json_extract(c.body,'$.pendingMerge') IS NULL,'false','true')),
           'startAt', json(json_extract(c.body,'$.startAt')),
           'setPause', json(json_extract(c.body,'$.setPause')),
           'lastAcceptance', json(json_extract(c.body,'$.lastAcceptance'))) AS thread,
@@ -88,9 +92,9 @@ function rows(store: Store): Row[] {
         (SELECT body FROM chat_turns WHERE task_id=t.id AND NOT (${SIDE})
           ORDER BY sequence DESC LIMIT 1) AS turn
       FROM entities t JOIN chat_threads c ON c.task_id=t.id
-      WHERE t.kind='task'`,
+      WHERE t.kind='task' AND json_extract(t.body,'$.projectId') IN (SELECT value FROM json_each(?))`,
     )
-    .all()
+    .all(JSON.stringify(projects))
     .flatMap((row) =>
       row.turn
         ? [
@@ -99,7 +103,7 @@ function rows(store: Store): Row[] {
               projectId: row.project_id as string,
               title: row.title as string,
               plan: row.plan ? (JSON.parse(row.plan as string) as ChatPlanState) : null,
-              thread: JSON.parse(row.thread as string) as Row['thread'],
+              thread: JSON.parse(row.thread as string) as ThreadRow['thread'],
               asking: open.get(row.id as string) === true,
               open: open.has(row.id as string),
               unknownWrite: row.unknown_write === 1,
@@ -114,7 +118,7 @@ const counted = (count: number, one: string, many = `${one}s`) =>
   `${count} ${count === 1 ? one : many}`;
 
 /** The plan while it is the thread's work: proposed, running, or what the newest turn ran for. */
-function currentPlan({ plan, turn }: Row): ChatPlanState | null {
+function currentPlan({ plan, turn }: ThreadRow): ChatPlanState | null {
   if (!plan) return null;
   return plan.phase === 'proposed' ||
     plan.phase === 'running' ||
@@ -126,7 +130,7 @@ function currentPlan({ plan, turn }: Row): ChatPlanState | null {
 }
 
 /** When the limit that stopped the thread lifts: a start that waits for it, else the first reset. */
-function resetOf({ thread, turn }: Row): string | null {
+function resetOf({ thread, turn }: ThreadRow): string | null {
   if (thread.startAt) return thread.startAt.at;
   const resets = (thread.setPause?.capped ?? []).flatMap(({ resetsAt }) =>
     resetsAt ? [resetsAt] : [],
@@ -139,8 +143,8 @@ function resetOf({ thread, turn }: Row): string | null {
  * then how the newest turn ended. The waiting lines match the ones the thread itself shows
  * (`holds` in apps/desktop/src/renderer/thread/work-view.ts).
  */
-function standing(
-  row: Row,
+export function standing(
+  row: ThreadRow,
   now: string,
 ): Pick<CaptainThread, 'state' | 'line' | 'resetsAt' | 'at'> {
   const { thread, turn } = row;
@@ -159,7 +163,7 @@ function standing(
   });
   if (row.asking) return state('waiting', 'A turn waits for your permission.');
   if (thread.ask) return state('waiting', 'The checks wait for your answer.');
-  if (plan?.phase === 'proposed' && !thread.glide)
+  if (plan?.phase === 'proposed' && thread.flightMode !== 'glide')
     return state(
       'waiting',
       `A plan of ${counted(plan.slices.length, 'slice')} waits for Run plan.`,
@@ -235,10 +239,11 @@ export function captainProjects(store: Store, hidden: ReadonlySet<string>) {
  */
 export function captainBoard(store: Store, hidden: ReadonlySet<string>, now: string): CaptainBoard {
   const projects = captainProjects(store, hidden);
-  const shown = new Set(projects.map(({ projectId }) => projectId));
   const order = CaptainThreadStateSchema.options;
-  const threads = rows(store)
-    .filter((row) => shown.has(row.projectId))
+  const threads = threadRows(
+    store,
+    projects.map(({ projectId }) => projectId),
+  )
     .map((row): CaptainThread => {
       const plan = currentPlan(row);
       return {

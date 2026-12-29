@@ -15,6 +15,8 @@ import {
   recipeParts,
   recipeProblems,
   recipeSteps,
+  repositoryOf,
+  repositoryText,
   revertChange,
   saveBody,
   stripCounts,
@@ -56,7 +58,7 @@ const withCrew = (roles: string[], extra: Partial<PlanRecipe> = {}): PlanRecipe 
 });
 const interval = { kind: 'interval', everyMinutes: 60 } as const;
 // A controller with both switches on, so the contract alone decides.
-const ON = { checklistWork: true, reportRuns: true };
+const ON = { reportRuns: true };
 const scheduled: PlanRecipe = {
   ...base,
   trigger: interval,
@@ -412,6 +414,30 @@ test('the review lists every field that differs, and a revert takes back one lin
   assert.deepEqual(revertChange(base, addedPadded, 'checks.pnpm build').checks, []);
 });
 
+const issues = (repository: string, label: string): PlanRecipe => ({
+  ...scheduled,
+  schema: 2,
+  work: { kind: 'issues', repository: repositoryOf(repository), label },
+});
+
+test('a repository reads back as it was typed, and only a whole one saves', () => {
+  for (const typed of ['', 'acme', 'acme/', 'acme/shop', 'git.example.com/acme/shop', 'a/b/c/d'])
+    assert.equal(repositoryText(repositoryOf(typed)), typed);
+  assert.deepEqual(repositoryOf(' https://github.com/acme/shop '), {
+    host: 'github.com',
+    owner: 'acme',
+    name: 'shop',
+  });
+  const fresh = { ...issues('acme/shop', 'crewkite'), schema: 1 as const };
+  assert.equal(prepare(fresh, true).schema, 2);
+  assert.deepEqual(
+    recipeChanges(scheduled, fresh)
+      .filter((line) => line.path === 'work')
+      .map(({ after }) => after),
+    ['Issues of acme/shop labelled crewkite'],
+  );
+});
+
 test('a draft shows a problem line exactly when the contract refuses it', () => {
   // Claim: every rule the contract refuses has a line under its field, and a draft with no line
   // passes the contract, so nothing reaches the person as a raw schema error.
@@ -505,6 +531,15 @@ test('a draft shows a problem line exactly when the contract refuses it', () => 
       { ...scheduled, work: { kind: 'checklist', path: '../TODO.md' } },
       ['A path inside the project.'],
     ],
+    ['GitHub issues', issues('acme/shop', 'crewkite'), []],
+    [
+      'GitHub issues of half a repository',
+      issues('acme/', 'crewkite'),
+      ['Name the repository as owner/name.'],
+    ],
+    ['GitHub issues with no label', issues('acme/shop', ' '), ['Name the label.']],
+    ['a label with a space after it', issues('acme/shop', 'crewkite '), []],
+    ['a label over two lines', issues('acme/shop', 'crew\nkite'), ['A label is one line.']],
     [
       'a graph its crew can carry',
       withCrew(['fixer'], {
@@ -593,35 +628,23 @@ test('a draft shows a problem line exactly when the contract refuses it', () => 
 });
 
 test('a choice the controller switched off shows its line, holds the save and the run, and comes back when switched on', () => {
-  // Claim: while an option is off the editor names that choice as unavailable and never sends a
+  // Claim: while the option is off the editor names the choice as unavailable and never sends a
   // save or run the controller refuses, and the same draft is offered again once the option is on.
-  const checklist: PlanRecipe = { ...scheduled, work: { kind: 'checklist', path: 'TODO.md' } };
   const report = withCrew(['challenger'], { shape: 'report' });
-  const off = { checklistWork: false, reportRuns: false };
-  const checklistLine = 'Checklist work is not available in this version.';
+  const off = { reportRuns: false };
+  const checklist: PlanRecipe = { ...scheduled, work: { kind: 'checklist', path: 'TODO.md' } };
   const reportLine = 'Report only runs are not available in this version.';
-  // Each row: the lines under Run type and Work, the line that keeps Run off, the save's problems.
+  const refused = `${reportLine} Set Run type to Changes files.`;
+  // Each row: the line under Run type, the line that keeps Run off, the save's problems.
   for (const [name, recipe, available, lines, problems] of [
-    ['both off, nothing picked', scheduled, off, [reportLine, checklistLine, null], []],
-    [
-      'a checklist loop while checklist work is off',
-      checklist,
-      off,
-      [reportLine, `${checklistLine} Give the loop a fixed request.`, null],
-      [`${checklistLine} Give the loop a fixed request.`],
-    ],
-    [
-      'a report while report runs are off',
-      report,
-      off,
-      [`${reportLine} Set Run type to Changes files.`, checklistLine, reportLine],
-      [`${reportLine} Set Run type to Changes files.`],
-    ],
-    ['a checklist loop with the switch on', checklist, ON, [null, null, null], []],
-    ['a report with the switch on', report, ON, [null, null, null], []],
+    ['off, nothing picked', scheduled, off, [reportLine, null], []],
+    ['a checklist while reports are off', checklist, off, [reportLine, null], []],
+    ['a checklist while reports are on', checklist, ON, [null, null], []],
+    ['a report while report runs are off', report, off, [refused, reportLine], [refused]],
+    ['a report with the switch on', report, ON, [null, null], []],
   ] as const) {
     const shown = offLines(recipe, available);
-    assert.deepEqual([shown.shape, shown.work, shown.run], lines, name);
+    assert.deepEqual([shown.shape, shown.run], lines, name);
     assert.deepEqual(
       recipeProblems(tidy(recipe), available).map((problem) => problem.text),
       problems,

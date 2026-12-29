@@ -34,11 +34,13 @@ import { refValue } from '../host/publication.ts';
 import { git } from '../host/source.ts';
 import { groupAbsent } from '../host/worker.ts';
 import type { Store } from '../store/index.ts';
+import { type IssueOffer, type IssuesWork, issueOffer } from './issues.ts';
 import { attributionViolation, policyBlocked, repositoryPolicy } from './policy.ts';
 import {
   collectBounded,
   endpoint,
   githubApiArgv,
+  githubGraphqlArgv,
   type ReviewCommentFiles,
   redactGitHubOutput,
   reviewCommentsArgv,
@@ -1673,6 +1675,36 @@ export class RemoteEffects {
     if (rows.length >= PAGE)
       return { reason: 'This changes more packages than one read of GitHub returns.' };
     return { changes };
+  }
+
+  /** The next issue that is work for a loop, read through the person's own gh sign-in. */
+  async issueWork(
+    work: IssuesWork,
+    taken: (number: number, labeledAt: string) => boolean,
+  ): Promise<IssueOffer> {
+    const repo = work.repository;
+    // A recipe is a file. The host in it gets a sign-in only when it is one CrewKite works with.
+    if (!githubHosts(this.deps.environment ?? process.env).has(repo.host.toLowerCase()))
+      return {
+        kind: 'unread',
+        reason: `${repo.host} is neither github.com nor the host GH_HOST names.`,
+      };
+    return issueOffer(
+      work,
+      {
+        graphql: async (query, variables) => {
+          const read = await this.get(repo, githubGraphqlArgv(repo, query, variables));
+          return read.ok ? { body: read.body } : { reason: read.reason };
+        },
+        mayWrite: async (login) => {
+          const read = await this.api(repo, 'collaborators', login, 'permission');
+          if (!read.ok) return read.missing ? false : { reason: read.reason };
+          // Maintain reads as write here, and triage as read.
+          return ['admin', 'write'].includes(String(object(read.body)?.permission));
+        },
+      },
+      taken,
+    );
   }
 
   /** One workflow run as it stands. */

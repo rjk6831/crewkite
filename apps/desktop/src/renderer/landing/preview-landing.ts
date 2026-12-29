@@ -11,7 +11,8 @@ import {
 } from '@crewkite/contracts';
 
 // ?preview=1 answers the landing commands from memory. With &state=landing the project merges on
-// its own and the demo thread waits on GitHub. With &state=landing-held its change is held.
+// its own and the demo thread waits on GitHub. With &state=landing-held its change is held, and an
+// organization set rules on the computer.
 
 const repo = { host: 'github.com', owner: 'crew-kite', name: 'demo-shop' };
 const MERGES: LandingPolicy = {
@@ -23,6 +24,25 @@ const MERGES: LandingPolicy = {
   checks: ['pnpm verify'],
   sites: [],
   scanner: { path: '/usr/local/bin/scan-change', sha256: 'e'.repeat(64) },
+};
+const ORGANIZATION: LandingRead['organization'] = {
+  rules: {
+    version: 1,
+    organization: 'Acme Security',
+    landing: {
+      level: 'merge',
+      repositories: ['crew-kite/*'],
+      hold: ['src/auth', 'infra'],
+      sites: ['registry.npmjs.org'],
+      dependencies: 'known',
+      nightPass: false,
+      hooks: { merge: { path: '/usr/local/bin/acme-may-merge', sha256: 'c'.repeat(64) } },
+      limits: { perDay: 10, spotCheck: 20 },
+    },
+    log: { url: 'https://logs.acme.example/crewkite', required: true },
+  },
+  digest: 'd'.repeat(64),
+  problem: null,
 };
 const COMMIT = '9d3c7a1e5f2b8460c1d7e3a9b5f0c2d4e6a8b1f3';
 const pull = (number: number) => ({
@@ -71,6 +91,7 @@ export function landingPreview(
     files: null,
     behind: null,
     scan: { commit: COMMIT, tree: 'd'.repeat(40), result: 'passed' },
+    picked: false,
   });
   const running: Landing = {
     ...base('3', 'Add netMinor with tests', -8),
@@ -176,6 +197,11 @@ export function landingPreview(
       unconfirmed,
       repository: repo,
       remoteMoved: null,
+      organization: named === 'landing-held' ? ORGANIZATION : null,
+      logWaits:
+        named === 'landing-held'
+          ? '3 lines of the record did not reach logs.acme.example yet. It answered 503. CrewKite goes on trying.'
+          : null,
       landings: landings.map((landing) => ({ landing, events: events(landing) })),
     } satisfies LandingRead & { kind: 'landing' },
   });

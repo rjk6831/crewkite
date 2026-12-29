@@ -56,6 +56,7 @@ import {
   HashSchema,
   MAX_FRAME_BYTES,
   type PlanRecipe,
+  type PlanRecipeIssue,
   type PlanRecipeRecord,
   PlanRecipeRecordSchema,
   type PlanRecipeRun,
@@ -265,6 +266,7 @@ export type WorkHolding =
 const OPEN_THREADS = `SELECT task_id FROM chat_turns WHERE json_extract(body,'$.state') IN ('queued','running','waiting-permission')
   UNION SELECT task_id FROM chat_threads WHERE json_extract(body,'$.plan.phase')='running'
   UNION SELECT task_id FROM chat_threads WHERE json_extract(body,'$.crewChain.step') IN ('review','fix','challenge')`;
+const LANDING_LOG = 'landing:log';
 
 export class Store {
   readonly db: DatabaseSync;
@@ -868,6 +870,30 @@ export class Store {
       )
       .get()?.at as string | null;
     return { running: open.total, asking: open.asking, next: next ?? null };
+  }
+
+  /**
+   * The last line of the landing record that reached an organization's log, one receipts row. Null
+   * while no line has to go anywhere.
+   */
+  landingLogAt(): number | null {
+    const row = this.db.prepare('SELECT result FROM receipts WHERE command_key=?').get(LANDING_LOG);
+    const { next } = JSON.parse((row?.result as string | undefined) ?? '{}') as { next?: string };
+    return next === undefined ? null : Number(next);
+  }
+
+  setLandingLogAt(sequence: number | null) {
+    if (!this.transactionEvents) throw new Error('Receipt writes require a transaction.');
+    this.db.prepare('DELETE FROM receipts WHERE command_key=?').run(LANDING_LOG);
+    if (sequence === null) return;
+    this.db
+      .prepare('INSERT INTO receipts(command_key,request_hash,principal,result) VALUES (?,?,?,?)')
+      .run(
+        LANDING_LOG,
+        createHash('sha256').update(LANDING_LOG).digest('hex'),
+        'local-owner',
+        canonicalJson(CommandResultSchema.parse({ outcome: 'applied', next: String(sequence) })),
+      );
   }
 
   /** The webhook address, one receipts row. A home that never set one reads none. */
@@ -2284,6 +2310,24 @@ export class Store {
       newest: this.recipeRuns(recipeId, 1).runs[0],
       items,
     };
+  }
+
+  /**
+   * True once a run of the project took this label of a GitHub issue, whatever came of the run and
+   * whichever recipe it was of. A label put on again has another time.
+   */
+  issueTaken(
+    projectId: string,
+    { repository, number, labeledAt }: Omit<PlanRecipeIssue, 'by'>,
+  ): boolean {
+    return !!this.db
+      .prepare(
+        `SELECT 1 FROM recipe_runs WHERE project_id=? AND json_extract(body,'$.issue.number')=?
+        AND json_extract(body,'$.issue.labeledAt')=? AND lower(json_extract(body,'$.issue.repository.host'))=lower(?)
+        AND lower(json_extract(body,'$.issue.repository.owner'))=lower(?)
+        AND lower(json_extract(body,'$.issue.repository.name'))=lower(?) LIMIT 1`,
+      )
+      .get(projectId, number, labeledAt, repository.host, repository.owner, repository.name);
   }
 
   /** True while a run of the recipe is running or waits on a question. */

@@ -40,12 +40,12 @@ export const LEVELS: readonly { id: LandingLevel; label: string; says: string }[
   {
     id: 'merge',
     label: 'Merge',
-    says: 'You approve these rules once. Until you quit CrewKite, every change that keeps them merges without another click, once the checks GitHub requires pass. No person reads it first.',
+    says: 'You approve these rules once. Until you quit CrewKite, changes can merge without another click after the required checks pass. A spot check or a hold waits for you.',
   },
   {
     id: 'deploy',
     label: 'Merge and deploy',
-    says: 'The same one approval covers deploys. After each merge and its checks, CrewKite starts the workflow you name, without another click. No person reads it first.',
+    says: 'The same approval covers deploys. A spot check or a hold waits for you before the merge. After the merge and its checks, CrewKite starts the workflow you name without another click.',
   },
 ];
 export const levelLabel = (level: LandingLevel): string =>
@@ -97,6 +97,7 @@ export const savedNote = ({ unconfirmed }: Pick<LandingRead, 'unconfirmed'>) =>
 export const FACT_LABELS: Record<LandingFact['name'], string> = {
   request: 'Asked for',
   rules: 'Rules',
+  organization: 'Organization',
   yes: 'Your yes',
   base: 'Base',
   models: 'Written by',
@@ -105,7 +106,7 @@ export const FACT_LABELS: Record<LandingFact['name'], string> = {
   checks: 'Checks',
   sandbox: 'Sandbox',
   scanner: 'Scanner',
-  hook: 'Your hook',
+  hook: 'Hook',
   'pull-request': 'Pull request',
   merge: 'Merge',
   deploy: 'Deploy',
@@ -201,10 +202,20 @@ export const LIMITS: readonly {
     min: 0,
     max: 90,
   },
+  {
+    id: 'spotCheck',
+    label: 'Spot check, one in',
+    hint: 'One change in this many waits for you, although every gate let it through. 0 for none, 1 for all.',
+    min: 0,
+    max: 100,
+  },
 ];
 /** The most a limit goes to at a level. */
 export const mostAt = (level: LandingLevel, { id, max }: (typeof LIMITS)[number]): number =>
   id === 'repairs' && landingReaches(level, 'merge') ? MERGING_REPAIRS : max;
+/** How many changes a person reads by chance, in words. */
+export const spotCheckWords = (oneIn: number): string =>
+  ({ 0: 'none', 1: 'every change' })[oneIn] ?? `one change in ${oneIn}`;
 
 export const draftOf = (policy: LandingPolicy): LandingDraft => ({
   ...policy,
@@ -331,6 +342,7 @@ export const rulesLine = ({
     `Scanner: ${scanner ? scanner.path : 'none'}`,
     `Your hooks: ${LANDING_GATES.flatMap((gate) => (hooks[gate] ? [`${hooks[gate].path} ${GATE_LABELS[gate].toLowerCase()}`] : [])).join(', ') || 'none'}`,
     `At most ${limits.perDay} a day, each up to ${limits.files} files, ${limits.lines.toLocaleString('en-US')} lines, ${limits.repairs} repairs and ${limits.minutes} minutes`,
+    `Spot check: ${spotCheckWords(limits.spotCheck)}`,
     `Usage kept: ${limits.usageLeft}%.`,
   ].join('. ');
 
@@ -342,6 +354,13 @@ export function confirmation(policy: LandingPolicy): string | null {
   if (!landingReaches(policy.level, 'merge')) return null;
   const { repository } = policy;
   const where = repository ? repositoryName(repository) : policy.remote;
+  const { spotCheck } = policy.limits;
+  const read =
+    spotCheck === 1
+      ? '. Each one waits for you first.'
+      : spotCheck
+        ? `. About ${spotCheckWords(spotCheck)} waits for you first, and no person reads the others.`
+        : ', and no person reads them first.';
   const then =
     policy.level === 'deploy' ? ` ${policy.workflow} then runs with whatever it can reach.` : '';
   const mine = [
@@ -351,6 +370,9 @@ export function confirmation(policy: LandingPolicy): string | null {
   const outside = mine.length
     ? ` Your ${mine.join(' and your ')} ${mine.at(-1) === 'hooks' ? 'run' : 'runs'} as you, outside that sandbox.`
     : '';
-  const once = `This one approval covers every merge${policy.level === 'deploy' ? ' and deploy' : ''} inside the rules below, until you quit CrewKite. What the rules hold still waits for you.`;
-  return `${once} Changes a model wrote go into ${policy.base} on ${where} with your GitHub account, and no person reads them first.${then} Each change must pass your rules, review and the checks GitHub requires on ${policy.base}. Your own checks run that code in a sandbox. They can read files in /tmp and send data to sites you allow here or in Away. On macOS they can reach local services too. The sandbox hides your home folder and provider sign-ins.${outside}`;
+  const once =
+    spotCheck === 1
+      ? ''
+      : `This one approval covers every merge${policy.level === 'deploy' ? ' and deploy' : ''} inside the rules below, until you quit CrewKite. What the rules hold still waits for you. `;
+  return `${once}Changes a model wrote go into ${policy.base} on ${where} with your GitHub account${read}${then} Each change must pass your rules, review and the checks GitHub requires on ${policy.base}. Your own checks run that code in a sandbox. They can read files in /tmp and send data to sites you allow here or in Away. On macOS they can reach local services too. The sandbox hides your home folder and provider sign-ins.${outside}`;
 }

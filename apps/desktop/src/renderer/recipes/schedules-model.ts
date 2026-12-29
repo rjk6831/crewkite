@@ -23,6 +23,8 @@ const SKIPS: ReadonlySet<PlanScheduleNote['code']> = new Set([
   'run-active',
   'allowance-unknown',
   'allowance-limit',
+  'issues-none',
+  'issues-unread',
   'not-connected',
   'model-unknown',
   'terms-pending',

@@ -6,6 +6,7 @@ import {
   GRAPH_CATALOG,
   type PlanRecipe,
   type PlanRecipeGraph,
+  type PlanRecipeIssue,
   type PlanRecipeRecord,
   type PlanRecipeRun,
   type PlanRecipeRunsRead,
@@ -30,7 +31,7 @@ import {
   RecipeRefused,
   type Recipes,
   recipeFileRefusal,
-  switchedOff,
+  reportsOff,
 } from './service.ts';
 import { crewSelections } from './start-rule.ts';
 import { crewReadings } from './tracker.ts';
@@ -69,6 +70,8 @@ export type RunDeps = {
   ) => CommandResult;
   /** The catalog as it stands, with no provider call. */
   families: () => ChatCatalogEntry[];
+  /** Whether a thread's change is on its way to the base without a person, and where it merged. */
+  landing: (taskId: string) => { running: boolean; merged: string | null };
   /** A project's recipes, schedules or runs changed, so clients read them again. */
   changed: (projectId: string, recipeId: string | null) => void;
   /**
@@ -78,8 +81,6 @@ export type RunDeps = {
    * the report's message, then turn this on.
    */
   reportRuns?: boolean;
-  /** Whether a run may take its work from a checklist file. See RecipeDeps. */
-  checklistWork?: boolean;
 };
 
 export type RunInput = {
@@ -87,8 +88,13 @@ export type RunInput = {
   record: PlanRecipeRecord;
   request: string;
   origin: PlanRecipeRun['origin'];
-  /** The checklist item a scheduled run took, or null. */
+  /** The checklist item or the issue a scheduled run took, or null. */
   item: string | null;
+  /** The commit the run starts from. Left out or null, it is the project's own. */
+  base?: string | null;
+  /** What the run is about, for its thread's title. Left out, the request's first line says it. */
+  title?: string;
+  issue?: PlanRecipeIssue;
   /**
    * What the person approved for scheduled runs. The thread's check approval is set only when
    * every check of the recipe resolves to the same digest in the new copy. Left out, the thread
@@ -163,11 +169,7 @@ export class RecipeRuns {
     if (entry.file === 'changed' || entry.file === 'missing' || entry.file === 'invalid')
       throw recipeFileRefusal(entry.file);
     if (!saved) throw notFound();
-    if (saved.shape === 'report' && !this.deps.reportRuns) throw switchedOff('reportRuns');
-    // The save refuses checklist work while it is off. A loop armed before that still holds a
-    // version that names a checklist, and it starts nothing either.
-    if (saved.work?.kind === 'checklist' && !this.deps.checklistWork)
-      throw switchedOff('checklistWork');
+    if (saved.shape === 'report' && !this.deps.reportRuns) throw reportsOff();
     this.refuseCrew(saved.crew);
     const root = this.deps.projectPath(record.projectId);
     if (!root) throw new RecipeRefused('project-not-found', 'Choose a registered project.');
@@ -192,7 +194,8 @@ export class RecipeRuns {
 
     // Read before anything is written, so nothing after the thread exists can throw on it.
     const start = this.readings(saved);
-    const first = request.split('\n').find((line) => line.trim() !== '') ?? input.request;
+    const first =
+      input.title ?? request.split('\n').find((line) => line.trim() !== '') ?? input.request;
     const task = this.deps.createTask({
       projectId: record.projectId,
       title:
@@ -211,8 +214,9 @@ export class RecipeRuns {
         permissionPolicy: saved.run.permissionPolicy,
         handoff: saved.run.handoff,
         checks: commands,
-        line: `Run of ${saved.name}, version ${record.version}${input.origin === 'schedule' ? ', started by its loop' : ''}.`,
+        line: `Run of ${saved.name}, version ${record.version}${input.origin === 'schedule' ? ', started by its loop' : ''}.${input.base ? ` It starts from ${input.base.slice(0, 7)}, the newest commit of the branch its changes merge into.` : ''}`,
         request,
+        ...(input.base ? { base: input.base } : {}),
         ...(feature ? { expectedBase: feature.base } : {}),
         // A recipe names its set and gets no suggestion (ADR 0075).
         ...(saved.run.accountSet ? { accountSet: saved.run.accountSet } : {}),
@@ -241,6 +245,7 @@ export class RecipeRuns {
       policy: ranPolicy(saved),
       origin: input.origin,
       item: feature?.id ?? input.item,
+      ...(input.issue ? { issue: input.issue } : {}),
       ...(feature
         ? { feature: { id: feature.id, key: feature.key, checks: feature.checks, verified: null } }
         : {}),
@@ -289,7 +294,7 @@ export class RecipeRuns {
           'feature-needs-retry',
           `Retry feature ${feature.id} in its thread, or delete that attempt before resuming the loop.`,
         );
-      const base = projectHead(root);
+      const base = input.base ?? projectHead(root);
       if (!base)
         throw new RecipeRefused(
           'project-head-unavailable',
@@ -297,10 +302,19 @@ export class RecipeRuns {
         );
       if (feature.afterPrevious) {
         const verified = previous?.feature?.verified;
+        const landing = previous && this.deps.landing(previous.taskId);
+        if (landing?.running)
+          throw new RecipeRefused(
+            'feature-landing',
+            `Feature ${previous?.feature?.id} is still on its way to the base. Start the next one after it.`,
+          );
         if (
           previous?.state !== 'accepted' ||
           !verified ||
-          treeDigest(scratchPlan(root, base).files) !== verified.tree
+          !(
+            (landing?.merged && holds(root, base, landing.merged)) ||
+            treeDigest(scratchPlan(root, base).files) === verified.tree
+          )
         )
           throw new RecipeRefused(
             'feature-base-missing',
@@ -388,6 +402,15 @@ function approvalHolds(
     const digest = resolveCheck(command, directory).digest;
     return match !== undefined && digest !== null && digest === match.digest;
   });
+}
+
+/** Whether `commit` is in the history of `base`, so what it merged is there. */
+function holds(root: string, base: string, commit: string): boolean {
+  try {
+    return git(root, ['merge-base', commit, base]).toString().trim() === commit;
+  } catch {
+    return false;
+  }
 }
 
 function projectHead(root: string): string | null {

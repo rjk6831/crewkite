@@ -197,7 +197,15 @@ test('setting, changing or taking a hook away is a looser rule', () => {
     tests: 'hold',
     dependencies: 'hold',
     scheduled: false,
-    limits: { repairs: 2, minutes: 60, perDay: 5, files: 40, lines: 1000, usageLeft: 20 },
+    limits: {
+      repairs: 2,
+      minutes: 60,
+      perDay: 5,
+      files: 40,
+      lines: 1000,
+      usageLeft: 20,
+      spotCheck: 0,
+    },
     workflow: null,
     scanner: null,
   };

@@ -77,6 +77,9 @@ export function pinHook(
 /** What a program came to. `answered` is false when it said neither yes nor no. */
 type Said = { stop: string | null; answered: boolean };
 
+/** The name of a program in a sentence, and the end of the one about a file that changed. */
+type Words = { its: string; changed: string };
+
 /** Runs the hooks of one controller. */
 export class LandingHooks {
   private readonly folder: string;
@@ -94,9 +97,17 @@ export class LandingHooks {
     for (const execution of this.running) execution.stop();
   }
 
-  /** Null when the hook lets it go on, or why it does not. `question` is what the hook can read. */
-  async ask(gate: LandingGate, hook: LandingHook, question: object): Promise<string | null> {
-    const { stop } = await this.run(`Your ${gate} hook`, hook, { gate, ...question }, HOOK_MS);
+  /**
+   * Null when the hook lets it go on, or why it does not. `its` names the hook, `changed` ends the
+   * sentence about a file that is another one now, and `question` is what the hook can read.
+   */
+  async ask(
+    gate: LandingGate,
+    hook: LandingHook,
+    words: Words,
+    question: object,
+  ): Promise<string | null> {
+    const { stop } = await this.run(hook, words, { gate, ...question }, HOOK_MS);
     return stop;
   }
 
@@ -120,7 +131,11 @@ export class LandingHooks {
         stream: (file, target) => blobToFile(root, (file as PlannedFile).oid, target),
         name: 'the change',
       });
-      return await this.run('The scanner', scanner, { gate: 'scan', folder, ...question }, SCAN_MS);
+      const words = {
+        its: 'The scanner',
+        changed: `is not the file you saved these rules with. Look at ${scanner.path}, then save the rules again.`,
+      };
+      return await this.run(scanner, words, { gate: 'scan', folder, ...question }, SCAN_MS);
     } catch {
       return {
         stop: 'The scanner did not run. The files of the change could not be written for it.',
@@ -131,7 +146,12 @@ export class LandingHooks {
     }
   }
 
-  private async run(its: string, hook: LandingHook, question: object, ms: number): Promise<Said> {
+  private async run(
+    hook: LandingHook,
+    { its, changed }: Words,
+    question: object,
+    ms: number,
+  ): Promise<Said> {
     // What a scanner prints can hold the very key it found, so none of it is kept.
     const scans = ms === SCAN_MS;
     const none = (stop: string): Said => ({ stop, answered: false });
@@ -150,9 +170,7 @@ export class LandingHooks {
         // It is gone, or it runs no more.
       }
       if (!now || now.path !== hook.path || now.sha256 !== hook.sha256)
-        return none(
-          `${its} is not the file you saved these rules with. Look at ${hook.path}, then save the rules again.`,
-        );
+        return none(`${its} ${changed}`);
       const environment = Object.fromEntries(
         NAMES.flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])),
       );

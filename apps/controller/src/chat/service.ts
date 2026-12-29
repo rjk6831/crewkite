@@ -295,6 +295,7 @@ import {
 } from './landing-port.ts';
 import { type McpRegistry, UNNAMED_SERVERS } from './mcp-servers.ts';
 import { createMentionIndex, readInstructions as readInstructionFiles } from './mentions.ts';
+import { newestStart } from './newest-base.ts';
 import type { PlanInputs } from './plan.ts';
 import { laneChanges, laneCopy, laneFolder, treeDigest } from './plan-lanes.ts';
 import { type PlanChecks, PlanRunner, sentMessage } from './plan-runner.ts';
@@ -556,6 +557,8 @@ export type RecipeThreadSetup = {
   line: string;
   /** The first message. */
   request: string;
+  /** The commit the thread starts from. Left out, it is the project's own. */
+  base?: string;
   expectedBase?: string;
   /** The account set the recipe names (ADR 0075). Missing leaves the thread on set 1. */
   accountSet?: AccountSet;
@@ -1003,6 +1006,8 @@ export class ChatService {
   private readonly previewPins = new Map<string, string>();
   /** Threads whose merge with a pull request's base is being fetched or checked. */
   private readonly merging = new Set<string>();
+  /** The fetch of each project's newest commit that runs now. Two starts share one. */
+  private readonly newest = new Map<string, Promise<string | null>>();
   /** Accept attempts whose checks run in this process, by attempt, with their open run. */
   private readonly accepts = new Map<string, { entry?: ReturnType<ThreadChecks['reserve']> }>();
   /** Plain push rows a reconcile in this controller read and could not settle. */
@@ -1343,7 +1348,7 @@ export class ChatService {
     matches?: (directory: string) => boolean,
   ): CommandResult {
     const root = this.deps.projectPath(task.projectId);
-    const base = this.head(task);
+    const base = setup.base ?? this.head(task);
     if (!root || !base)
       return blocked('project-head-unavailable', 'Commit once in this project, then send again.');
     // A recipe names its set and gets no suggestion (ADR 0075). The set applies the way the
@@ -2876,7 +2881,7 @@ export class ChatService {
         root,
         remote: input.remote,
         branch: input.base,
-        taskId: task.id,
+        id: task.id,
       });
       if ('reason' in fetched) return blocked(fetched.reason, fetched.next);
       if (input.head) return this.mergeChecked(task, root, input.head, fetched.commit, input);
@@ -3401,25 +3406,51 @@ export class ChatService {
     const task = this.task(taskId);
     const root = task && this.deps.projectPath(task.projectId);
     if (!root) return { refused: 'The project is gone.' };
-    if (!mergeTarget(from.remote, from.base))
-      return { refused: `${from.remote}/${from.base} is not a branch CrewKite can fetch.` };
     if (this.merging.has(taskId)) return { refused: 'A merge check is running in this thread.' };
     this.merging.add(taskId);
+    try {
+      return await this.fetchTip(taskId, root, from, read);
+    } finally {
+      this.merging.delete(taskId);
+    }
+  }
+
+  /** `id` is the thread or the project that the fetch is for. One runs at a time for each. */
+  private async fetchTip<Value>(
+    id: string,
+    root: string,
+    from: { remote: string; base: string },
+    read: (root: string, tip: string) => Value,
+  ): Promise<{ value: Value } | { refused: string }> {
+    if (!mergeTarget(from.remote, from.base))
+      return { refused: `${from.remote}/${from.base} is not a branch CrewKite can fetch.` };
     try {
       const fetched = await fetchBase(this.deps.fetches ?? toolRunner(), {
         root,
         remote: from.remote,
         branch: from.base,
-        taskId,
+        id,
       });
       if ('reason' in fetched) return { refused: fetched.next };
       return { value: read(root, fetched.commit) };
     } catch (error) {
       return { refused: plain(error) };
     } finally {
-      this.merging.delete(taskId);
-      dropFetched(root, taskId);
+      dropFetched(root, id);
     }
+  }
+
+  /** The newest commit of a branch that work in the project can start from, or null. */
+  landingNewest(projectId: string, from: { remote: string; base: string }): Promise<string | null> {
+    const running = this.newest.get(projectId);
+    if (running) return running;
+    const root = this.deps.projectPath(projectId);
+    if (!root) return Promise.resolve(null);
+    const started = this.fetchTip(projectId, root, from, newestStart)
+      .then((read) => ('value' in read ? read.value : null))
+      .finally(() => this.newest.delete(projectId));
+    this.newest.set(projectId, started);
+    return started;
   }
 
   /**

@@ -108,6 +108,14 @@ export type LandingThreads = {
     from: { remote: string; base: string },
     read: (root: string, tip: string) => Value,
   ) => Promise<{ value: Value } | { refused: string }>;
+  /**
+   * The newest commit of a branch, for work in the project that nobody watches. Null when such work
+   * has to start from the project's own commit.
+   */
+  landingNewest: (
+    projectId: string,
+    from: { remote: string; base: string },
+  ) => Promise<string | null>;
   /** Starts the thread's next change from `to`, a commit with the same files as its base. */
   landingMoveBase: (taskId: string, from: string, to: string) => boolean;
   /** Whether code that a model or a project wrote may run now, in any thread. */

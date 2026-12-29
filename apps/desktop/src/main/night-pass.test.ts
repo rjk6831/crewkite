@@ -86,9 +86,14 @@ test('the person approves the projects and loops by the names the controller giv
   const [words] = on.asked;
   assert.match(
     words?.reason ?? '',
-    /^let changes merge in demo-shop and billing until \d.*, and take back a merge that breaks its base$/,
+    /^let every change that keeps your rules merge in demo-shop, and merge and deploy in billing until \d.*, and take back a merge that breaks its base$/,
   );
-  assert.match(words?.message ?? '', /^Let changes merge until \d.*\?$/);
+  assert.match(words?.message ?? '', /^Let changes merge and deploy until \d.*\?$/);
+  assert.match(
+    words?.detail ?? '',
+    /\nThis one approval covers every merge and every deploy until then/,
+  );
+  assert.match(words?.detail ?? '', /A spot check or a hold waits for you\./);
   assert.deepEqual(words?.detail.split('\n').slice(0, 2), [
     'demo-shop: main of crew-kite/demo-shop. Loops: Dependency updates. A merge that breaks it is taken back.',
     'billing: main of crew-kite/billing, then a deploy. A merge that breaks it is left for you.',
@@ -96,6 +101,13 @@ test('the person approves the projects and loops by the names the controller giv
   const without = keeper();
   await without.pass.approve(ask(project(1)), read);
   assert.doesNotMatch(without.asked[0]?.reason ?? '', /take back/);
+  const merges = keeper();
+  await merges.pass.approve(ask(project(0)), read);
+  assert.match(
+    merges.asked[0]?.reason ?? '',
+    /^let every change that keeps your rules merge in demo-shop until \d/,
+  );
+  assert.doesNotMatch(JSON.stringify(merges.asked), /deploy/);
   await assert.rejects(keeper(false).pass.approve(ask(project(0)), read), /was not confirmed/);
 });
 

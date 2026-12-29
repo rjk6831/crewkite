@@ -274,6 +274,12 @@ test('a night pass needs a yes outside the page, outlives the controller and end
     await button('Let changes merge').click();
     await expect(page.getByText('Saved.', { exact: true })).toBeVisible();
 
+    // The project has an assembly line from here on, with nothing on it yet.
+    await button('Away').click();
+    await button('Assembly line').click();
+    await expect(page.getByRole('heading', { name: 'demo-shop', exact: true })).toBeVisible();
+    await expect(page.getByText(/^Nothing is on the line\./)).toBeVisible();
+
     // The person says no to the first question and yes to the second.
     const asked = await application.evaluateHandle(({ dialog, systemPreferences }) => {
       const words: string[] = [];

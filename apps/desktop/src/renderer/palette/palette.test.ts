@@ -46,6 +46,7 @@ const app = (calls: string[]): PaletteApp => ({
   openSettingsSection: (id) => calls.push(`section:${id}`),
   openRecipes: () => calls.push('recipes'),
   openAway: () => calls.push('away'),
+  openLine: () => calls.push('line'),
   openCaptain: null,
   about: () => calls.push('about'),
   switchThread: (step) => calls.push(`switch:${step}`),
@@ -78,12 +79,14 @@ test('every palette entry runs an action that exists and grants nothing of its o
   byId.get('next-thread')?.run();
   byId.get('open-recipes')?.run();
   byId.get('open-away')?.run();
+  byId.get('open-line')?.run();
   assert.deepEqual(calls.splice(0), [
     'new',
     'section:st-card-openai',
     'switch:1',
     'recipes',
     'away',
+    'line',
   ]);
 
   // Captain is off until the person turns it on, and the palette offers it only then.

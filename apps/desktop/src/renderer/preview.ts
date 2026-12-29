@@ -29,6 +29,7 @@ import {
 import { captainPreview } from './captain/preview-captain.ts';
 import { designPreview } from './design/preview-design.ts';
 import { landingPreview } from './landing/preview-landing.ts';
+import { linePreview } from './line/preview-line.ts';
 import { recipesPreview } from './recipes/preview-recipes.ts';
 import { connectionsPreview } from './settings/preview-connections.ts';
 import { settingsPreview } from './settings/preview-data.ts';
@@ -569,6 +570,8 @@ export function createPreviewSource(): DesktopSource {
         emit('task.created', created, created);
         return { outcome: 'applied', entity: created, revision: created.revision };
       }
+      case 'ReadAssemblyLine':
+        return linePreview(named, fixtures.task, Number(input.payload.days));
       case 'ReadAway':
         return {
           outcome: 'applied',

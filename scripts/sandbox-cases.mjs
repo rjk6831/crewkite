@@ -14,6 +14,9 @@ export const SANDBOX_CASES = {
   'apps/controller/src/host/sandbox.test.ts': [
     'a program in the sandbox keeps to its copy, its tools and the sites it was given',
   ],
+  'apps/controller/src/landing/service-night.test.ts': [
+    'a night with trouble planted in it ends with a green main and a report of all of it',
+  ],
   'apps/controller/src/landing/service-sandbox.test.ts': [
     'code that lands cannot read or change anything outside its copy while a check runs it',
   ],

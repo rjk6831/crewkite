@@ -2,11 +2,24 @@
 
 This file lists what changed in each release, newest first. A release is tagged `v` followed by its version. See [releases](docs/releases.md).
 
-## 1.3.0 (candidate)
+## 1.4.0 (candidate)
 
-I folded the unreleased 1.2.0 candidate into 1.3.0. You can try this candidate directly from 1.1.4.
+I combined the work planned for 1.2, 1.3 and 1.4. Neither earlier candidate went out as a release.
 
-- Back up the folders your build uses before opening the candidate. Source builds and installed apps use different folders by default. The database moves from schema 40 to 43. CrewKite saves a copy of the database first. Older versions refuse the upgraded home. [Upgrade from 1.1.4](docs/preview.md#upgrade-from-114) has the steps and the way back.
+### Loops and Landing
+
+- A loop can work through a checklist file in the project. Each run does the first open item of the committed file and ticks it in its change. The reader takes headings, text and plain lists, and any other line pauses the loop and is named. A landing holds a change that does more to such a list than tick items. [Proposed ADR 0098](docs/adr/0098-a-loop-works-through-a-list-i-committed.md)
+- A loop can take its work from the GitHub issues with one label. An issue counts only when a person who can write to the repository put the label on, and only while its title and text read as they did then. One label starts one run. The issue goes into the request as a quote and sets no permission. A pull request from Landing names the issue, so GitHub closes it at the merge. CrewKite writes nothing on an issue. [Proposed ADR 0099](docs/adr/0099-a-label-makes-an-issue-work.md)
+- The Assembly line page shows every change of the projects where Landing is on, at its station from build to deploy, with the ones that wait for me first. For the last day, 7 days or 30 days it counts the changes in and out, right the first time, repaired and taken back, with the time per change and the tokens and API cost the clients reported. The numbers come from the landing record itself. [The assembly line](docs/landing.md#the-assembly-line) and [Proposed ADR 0100](docs/adr/0100-the-assembly-line-is-read-from-the-records.md)
+- A spot check holds a share of the changes for me although every gate let them through, such as one in ten. CrewKite draws after the last gate, so nobody knows earlier which change it will be. The pull request stays open, and Try again merges it once I read it. A smaller share counts as a looser rule. It starts at none. [Spot checks](docs/landing.md#spot-checks) and [Proposed ADR 0101](docs/adr/0101-a-share-of-the-changes-waits-for-me.md)
+- A security team can sign the loosest landing rules a computer allows: the level, the repositories, paths that wait, sites, the review, limits, a share for spot checks, its own hooks, and whether anything merges at night. A person can go below them and never past them. The files lie where only an administrator can write, and nothing lands while the signature does not fit. The record names the rules by their fingerprint. [Rules from an organization](docs/landing.md#rules-from-an-organization) and [Proposed ADR 0102](docs/adr/0102-an-organization-signs-the-loosest-rules.md)
+- The same signed rules can name a log of the organization. CrewKite posts every line of the landing record there in order, tries again until it is received, and can keep a merge waiting until it is. The lines are chained, so a missing one shows. [The record in the organization's log](docs/landing.md#the-record-in-the-organizations-log) and [Proposed ADR 0103](docs/adr/0103-the-record-goes-to-the-organizations-log.md)
+- In a project that merges on its own, each run of a loop starts from the newest commit of the base, so the second item of a list sees what the first one merged. My checkout is never moved. A feature that needs the one before it waits until that one has landed. [Proposed ADR 0104](docs/adr/0104-a-loop-starts-from-the-newest-main.md)
+- Landing's settings, the question before I save them and the night pass now say it plainly: I approve the rules once, and after that every merge and deploy inside them goes without a click from me. What the rules hold still waits for me. [One approval, before the work](docs/landing.md#one-approval-before-the-work)
+
+### Upgrade from 1.1.4
+
+- Back up the folders your build uses before opening the candidate. Source builds and installed apps use different folders by default. The database moves from schema 40 to 44. CrewKite saves a copy of the database first. Older versions refuse the upgraded home. [Upgrade from 1.1.4](docs/preview.md#upgrade-from-114) has the steps and the way back.
 - [CLI JSON lines](apps/cli/README.md#json-lines) move from version 28 to 30. A check can list the sites its sandbox allowed and those it refused, and a thread can show its landing and whether the change is waiting in line.
 
 ### Captain and work while I am away

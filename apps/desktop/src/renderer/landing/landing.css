@@ -100,6 +100,21 @@
 .ld-elsewhere {
   margin-bottom: var(--space-7);
 }
+.ld-organization {
+  display: grid;
+  gap: var(--space-2);
+  margin-bottom: var(--space-6);
+  padding: var(--space-5) var(--space-6);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-4);
+  font-size: 12px;
+}
+.ld-organization .ld-facts {
+  margin: var(--space-2) 0 0;
+}
+.ld-organization .ld-facts div {
+  grid-template-columns: 160px minmax(0, 1fr);
+}
 .st-row.ld-again {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: var(--space-5);

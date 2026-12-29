@@ -1,0 +1,276 @@
+/* The assembly line. It takes the cards of Settings, and draws one track for each change. */
+
+.al-top {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-5);
+}
+.al-days {
+  display: inline-flex;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-3);
+  overflow: hidden;
+}
+.al-days button {
+  min-height: 32px;
+  padding: var(--space-3) var(--space-6);
+  border: 0;
+  color: var(--text-muted);
+  background: transparent;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.al-days button + button {
+  border-left: 1px solid var(--border-strong);
+}
+.al-days button[aria-pressed="true"] {
+  color: var(--text);
+  background: var(--surface-raised);
+}
+.al-still {
+  margin-bottom: var(--space-8);
+  padding-left: var(--space-6);
+  border-left: 2px solid var(--amber);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.al-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+  gap: var(--space-7) var(--space-8);
+  margin: 0;
+}
+.al-facts .is-wide {
+  grid-column: span 2;
+}
+.al-facts dt {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.al-facts dd {
+  margin: var(--space-1) 0 0;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+}
+.al-board {
+  margin-top: var(--space-10);
+}
+.al-board ol,
+.al-done {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.al-stations,
+.al-board li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(var(--al-stations), 62px);
+}
+.al-stations {
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-dim);
+  font-size: 11px;
+  text-align: center;
+}
+.al-board li {
+  align-items: center;
+  padding: var(--space-6) 0;
+}
+.al-board li + li,
+.al-done li + li {
+  border-top: 1px solid var(--border);
+}
+.al-change {
+  min-width: 0;
+  padding-right: var(--space-8);
+}
+.al-open {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  color: var(--text);
+  background: transparent;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+button.al-open:hover {
+  text-decoration: underline;
+}
+.al-board p,
+.al-done p {
+  margin-top: var(--space-1);
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.al-board strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.al-board .is-waiting strong {
+  color: var(--amber);
+}
+.al-board .al-since {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.al-track {
+  display: grid;
+  grid-column: 2 / -1;
+  grid-template-columns: subgrid;
+}
+/* Each station is a piece of track with a dot on it. The dot sits over the piece's own line. */
+.al-track i {
+  position: relative;
+  height: 24px;
+}
+.al-track i::before,
+.al-track i::after {
+  position: absolute;
+  top: 50%;
+  content: "";
+  transform: translateY(-50%);
+}
+.al-track i::before {
+  right: 0;
+  left: 0;
+  height: 2px;
+  background: var(--border-strong);
+}
+.al-track i:first-child::before {
+  left: 50%;
+}
+.al-track i:last-child::before {
+  right: 50%;
+}
+.al-track i::after {
+  left: 50%;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--border-strong);
+  border-radius: 50%;
+  background: var(--surface);
+  transform: translate(-50%, -50%);
+}
+.al-track .is-past::before,
+.al-track .is-skipped::before {
+  background: var(--accent);
+}
+.al-track .is-past::after {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.al-track .is-skipped::after {
+  border-color: var(--accent);
+}
+.al-track .is-here::before {
+  background: linear-gradient(to right, var(--accent) 50%, var(--border-strong) 50%);
+}
+.al-track .is-here:first-child::before {
+  background: var(--border-strong);
+}
+.al-track .is-here:last-child::before {
+  background: var(--accent);
+}
+.al-track .is-here::after {
+  width: 14px;
+  height: 14px;
+  border: 3px solid var(--accent);
+}
+.is-moving .al-track .is-here::after {
+  animation: al-here 2.4s ease-in-out infinite;
+}
+.is-waiting .al-track .is-here::after {
+  border-color: var(--amber);
+  background: var(--amber);
+}
+@keyframes al-here {
+  50% {
+    background: var(--accent);
+  }
+}
+.al-idle {
+  margin-top: var(--space-9);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.al-heading {
+  margin-top: var(--space-10);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+}
+.al-done li {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr) auto;
+  gap: var(--space-6);
+  padding: var(--space-5) 0;
+  font-size: 12px;
+}
+.al-done time {
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.al-done .is-landed {
+  color: var(--green);
+}
+.al-done .is-back {
+  color: var(--amber);
+}
+.al-about {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.al-about dl {
+  display: grid;
+  gap: var(--space-4);
+  margin: var(--space-6) 0 0;
+}
+.al-about dl > div {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: var(--space-6);
+}
+.al-about dt {
+  color: var(--text);
+}
+.al-about dd {
+  margin: 0;
+}
+/* Narrow: the track goes under its change, and the words beside the title say the station. */
+@container (max-width: 760px) {
+  .al-stations {
+    display: none;
+  }
+  .al-board li {
+    grid-template-columns: repeat(var(--al-stations), minmax(0, 1fr));
+    row-gap: var(--space-4);
+  }
+  .al-change {
+    grid-column: 1 / -1;
+    padding-right: 0;
+  }
+  .al-track {
+    grid-column: 1 / -1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .is-moving .al-track .is-here::after {
+    animation: none;
+  }
+}

@@ -25,6 +25,7 @@ import {
   DEFAULT_LANDING_POLICY,
   type Landing,
   type LandingPolicy,
+  type OrganizationRead,
   type Project,
   type Task,
 } from '@crewkite/contracts';
@@ -230,6 +231,12 @@ export async function landingWorld(
     title?: string;
     /** Holds the checks. Without one a sandbox that lets everything through stands in. */
     sandbox?: (directory: string) => Sandbox;
+    /** The rules an organization signed for the computer. A test can change them on the way. */
+    organization?: () => OrganizationRead | null;
+    /** The log of that organization. A post that failed is tried again when the test says so. */
+    log?: typeof fetch;
+    /** What each draw for a spot check says, and no after that. Without these it is left to chance. */
+    draws?: boolean[];
     /** A time away the test starts and ends. */
     away?: ReturnType<typeof awayFor>;
   },
@@ -363,6 +370,10 @@ export async function landingWorld(
   let park: { step: Landing['step']; here: () => void } | null = null;
   let parked: (() => void) | null = null;
   let landing: LandingService;
+  /** The next tries of the organization's log. */
+  const retries: { work: () => void; milliseconds: number }[] = [];
+  /** The shares that were asked for, one per draw. */
+  const drawn: number[] = [];
   const startService = () =>
     new ChatService({
       store,
@@ -419,7 +430,21 @@ export async function landingWorld(
       id: () => ids('msg').slice(4),
       workers: () => false,
       sandbox,
+      organization: () => options.organization?.() ?? null,
+      log: {
+        fetch: options.log ?? (() => Promise.reject(new Error('No test posts by accident.'))),
+        schedule: (work, milliseconds) => {
+          retries.push({ work, milliseconds });
+          return () => {};
+        },
+      },
       away: options.away?.away ?? { record: () => null, passOpened: () => {} },
+      ...(options.draws && {
+        draw: (oneIn: number) => {
+          drawn.push(oneIn);
+          return options.draws?.[drawn.length - 1] ?? false;
+        },
+      }),
       schedule: (work, milliseconds) => {
         if (milliseconds === THREAD_POLL) return () => {};
         if (milliseconds === FILES_POLL && landing.records.allRunning().some((one) => one.behind))
@@ -557,6 +582,9 @@ export async function landingWorld(
     await new Promise((resolve) => setImmediate(resolve));
   };
   const landings = () => landing.records.ofThread(taskId);
+  const { selection } = (options.crew ?? CREW).members.find(({ role }) => role === 'builder') ?? {
+    selection: pick('openai'),
+  };
   const send = (text: string, to = taskId) =>
     act((after) =>
       service.sendMessage(
@@ -566,7 +594,7 @@ export async function landingWorld(
           role: 'assistant',
           attachments: [],
           files: [],
-          selection: pick('openai'),
+          selection,
         },
         after,
       ),
@@ -583,6 +611,7 @@ export async function landingWorld(
     calls,
     command,
     directory,
+    drawn,
     effects,
     ended,
     finished,
@@ -612,6 +641,7 @@ export async function landingWorld(
     policy,
     project,
     pushToMain,
+    retries,
     release: () => {
       const go = parked;
       parked = null;

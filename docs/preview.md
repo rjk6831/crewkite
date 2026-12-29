@@ -32,7 +32,7 @@ On Linux, use `sha256sum` on the selected package and compare its line in `SHA25
 
 For example, on Ubuntu x64 run `sudo apt install ./crewkite_amd64.deb`; on Fedora x64 run `sudo dnf install ./crewkite.x86_64.rpm`. Open CrewKite from the desktop's application menu. The release needs actual non-root sandboxed launch on both Ubuntu architectures. Fedora container installation establishes package installation only; native Fedora desktop launch remains pending.
 
-For the 1.3.0 candidate, install Bubblewrap (`bwrap`), `socat` and `ripgrep` (`rg`) before using Landing or the [Away sandbox](away.md#the-sandbox). The DEB and RPM do not require those tools. On Ubuntu 24.04 and later, the sandbox needs permission to set up user namespaces. Starting Bubblewrap alone does not prove the sandbox works. CrewKite also checks that it can start a program inside the sandbox. If that fails, Landing waits and you cannot leave with the sandbox on.
+For the 1.4.0 candidate, install Bubblewrap (`bwrap`), `socat` and `ripgrep` (`rg`) before using Landing or the [Away sandbox](away.md#the-sandbox). The DEB and RPM do not require those tools. On Ubuntu 24.04 and later, the sandbox needs permission to set up user namespaces. Starting Bubblewrap alone does not prove the sandbox works. CrewKite also checks that it can start a program inside the sandbox. If that fails, Landing waits and you cannot leave with the sandbox on.
 
 AppImages are optional and ship only as a pair. If the release includes them, choose the matching architecture, verify its checksum, make that file executable and open it as your normal account. No release step disables the Chromium sandbox.
 
@@ -40,7 +40,9 @@ Installed data lives outside the application under the [platform state root](dis
 
 ## Upgrade from 1.1.4
 
-These steps are for the unreleased 1.3.0 candidate. It includes the work from the 1.2.0 candidate. You can go straight from 1.1.4 to 1.3.0.
+You can go straight from 1.1.4 to the 1.4.0 candidate. The 1.2.0 and 1.3.0 candidates were never released. I come back from Away before I upgrade. Extending a period started in 1.1.4 keeps its settings. Start a fresh period to use the new sandbox default.
+
+Each recipe is also a file in its project, in `.crewkite/recipes` unless you picked another folder. The backup of the home does not hold those files. A recipe that takes GitHub issues is written there in a form that only 1.4.0 reads. 1.3.0 and earlier refuse that file and leave it as it is. A recipe you did not change reads in both. So before you upgrade, also commit or copy the recipe files of each project.
 
 Quit CrewKite and its controller before copying any data. Keep the backup for a return to 1.1.4. The folders to copy depend on how you run CrewKite.
 
@@ -54,14 +56,28 @@ Quit CrewKite and its controller before copying any data. Keep the backup for a 
 A source build does not open the [installed app's data](distribution.md#installed-distribution-in-progress) by default. Keep them separate. To try the sample project with scripted providers, run `pnpm demo`.
 
 1. For a source upgrade, keep the same home and profile paths. For an installed upgrade, wait for the matching package and open it on the same platform state root. Before the first migration, the controller saves `state.sqlite.before-v40.sqlite` beside `state.sqlite`. If that name is taken it uses a numbered copy.
-2. The database moves from schema 40 to 43 in one start. Schema 41 adds Captain and 42 adds Landing. Schema 43 keeps older controllers from opening a home with the new Landing records and night passes. From 1.1.2 or earlier the controller runs the earlier migrations first and names the copy after the starting schema.
+2. The database moves from schema 40 to 44 in one start. Schema 41 adds Captain and 42 adds Landing. Schema 43 keeps older controllers from opening a home with the new Landing records and night passes. Schema 44 does the same for spot checks and loops that take issues. From 1.1.2 or earlier the controller runs the earlier migrations first and names the copy after the starting schema.
 3. Use the candidate's CLI. [JSON lines](../apps/cli/README.md#json-lines) move from version 28 to 30. Update scripts that read `v` before using them. A check can now list the sites its sandbox allowed and those it refused. A thread can show its landing and whether the change is waiting in line.
 
-To go back, quit CrewKite and its controller. Open 1.1.4 on a separate copy of the backup you made before the upgrade. The older controller refuses the upgraded home. Keep that home for work you did after the upgrade.
+### Going back to 1.1.4
 
-### If you tried the 1.2.0 candidate locally
+The older controller refuses the upgraded home. Keep that home for work you did after the upgrade.
 
-Back up the folders your local trial used, including any overrides. Follow the same steps with that trial's home. From schema 42 the controller saves `state.sqlite.before-v42.sqlite` or a numbered copy and runs only the step to 43. CLI JSON moves from version 29 to 30. To return to the trial, open the local build on a separate copy of its own backup.
+The home remembers each project by the full path of its folder. If you add an older copy from another folder, CrewKite takes it for a new project. The threads, recipes and schedules stay with the old path, so that does not bring your work back. The older copy has to stand at the path the project had before the older app opens.
+
+Going back is safest on another computer where the same paths are free. There the newer work can't be touched at all.
+
+1. Quit CrewKite and its controller.
+2. Keep the newer home and the newer folder of each project in a safe place of their own. They hold the work done under 1.4.0. Never put older files over them.
+3. Put the backup of the home from before the upgrade where the older app looks for its home. If you only have the copy the controller saved, put it there alone, under the name `state.sqlite`.
+4. Put the version of each project from the same time at its original path. On the same computer, that path is free only after you moved the newer folder away in step 2.
+5. Only then open the older app. Its projects are there already, so add none.
+
+If the original path can't be used, wait with going back. Don't change a path in the database by hand.
+
+### If you tried the 1.2.0 or 1.3.0 candidate locally
+
+Back up the folders your local trial used, including any overrides. From schema 42 or 43 the controller saves a copy named for that schema and runs the remaining steps to 44. CLI JSON moves from version 29 to 30 for the 1.2.0 trial. The 1.3.0 trial already used 30. To return to a trial, open the local build on a separate copy of its own backup.
 
 If the trial let changes merge, the project now needs [a scanner](landing.md#the-scanner). Without one its changes wait at the pull request. Review the rules in Settings > Project > Landing before confirming them.
 
@@ -97,7 +113,7 @@ Quit CrewKite and its controller. Back up the [platform state root](distribution
 
 On first open, 1.1.4 moves the database from schema 34 to 40. If you install 1.1.0, 1.1.1 or 1.1.2, it moves to 39. The controller first saves `state.sqlite.before-v34.sqlite` beside `state.sqlite`, using a numbered name if the file already exists. An old thread without an account set uses Set 1. Check its selected account before sending. If you go back to 1.0.0, use a separate copy of the pre-upgrade home. Changes made after the upgrade stay in the newer home.
 
-Scripts reading [CLI JSON lines](../apps/cli/README.md#json-lines) need version 30 for the 1.3.0 candidate, version 28 for 1.1.4, version 27 for 1.1.2, version 26 for 1.1.1 and 1.1.0, and version 21 for 1.0.0.
+Scripts reading [CLI JSON lines](../apps/cli/README.md#json-lines) need version 30 for the 1.4.0 candidate, version 28 for 1.1.4, version 27 for 1.1.2, version 26 for 1.1.1 and 1.1.0, and version 21 for 1.0.0.
 
 ## Upgrade from 0.4.0
 

@@ -2,6 +2,7 @@ import {
   ArrowUpDown,
   CircleHelp,
   Cpu,
+  Factory,
   FileDiff,
   FileDown,
   Folder,
@@ -56,6 +57,7 @@ const ICONS: Record<EntryIcon, ReactNode> = {
   connect: <Plug size={17} />,
   recipes: <ListChecks size={17} />,
   away: <Sunrise size={17} />,
+  line: <Factory size={17} />,
   captain: <ShipWheel size={17} />,
 };
 

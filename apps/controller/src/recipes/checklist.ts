@@ -3,43 +3,64 @@ import { oneLine } from '../chat/prompt.ts';
 import { git } from '../host/source.ts';
 
 // The next item of a markdown checklist a recipe works through. The file is read from the
-// project's committed HEAD, the base a run's copy starts from, so the item a run is given is in
-// its copy to tick. Item text comes from a repository file. These functions return it and never
-// act on it.
+// project's committed HEAD. A run that starts from a newer commit takes an item only when that
+// commit still holds it open, so the item is in its copy to tick. Item text comes from a repository
+// file. These functions return it and never act on it.
 
 export type ChecklistItem =
   | { kind: 'item'; text: string }
   | { kind: 'held' }
   | { kind: 'done' }
-  | { kind: 'unreadable' };
+  /** `line` is the first one that the reader does not follow, when the file itself could be read. */
+  | { kind: 'unreadable'; line?: number };
 
 const MAX_BYTES = 256 * 1024;
 const MAX_ITEM = 500;
-// The s flag lets the text hold a line separator character, which `.` would refuse.
-const BOX = /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+\[( |x|X)\](?:[ \t]+(.*))?$/s;
-// What may stand before a comment that hides the lines after it: quote and list markers only.
-// A list marker needs a space after it, or the line is a paragraph and the opener is text.
-const MARKERS = /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*$/;
-// A fence may open on a list item's own line, after its marker.
-const FENCE = /^[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(`{3,}|~{3,})/;
+const MARK = String.raw`(?:[-*+]|\d{1,9}[.)])`;
+/** A list line: its indent, its marker, the spaces after it and its text. */
+const LISTED = new RegExp(`^( *)(${MARK})( {1,4})(\\S.*)$`, 's');
+const MARKED = new RegExp(`^ *${MARK}(?:\\s|$)`);
+const BOX = /^\[([ xX])\] +(\S.*)$/s;
+/**
+ * What opens a quote, code, HTML, a formula or a footnote, which can hide or hold list lines, and
+ * what turns the text above it into a heading or a table.
+ */
+const OTHER_BLOCK = /^(?:`{3}|~{3}|\$\$|<|>|\[\^)/;
+const UNDERLINE = /^ +[-=|: ]+$/;
 
 /**
  * The first unchecked item of the checklist at `path` whose text no run holds, in file order.
- * Lines inside a fenced block or an HTML comment are no items. A comment that closes on its own
- * line is dropped from it, and an item's text ends where a comment that stays open begins. A
- * comment marker inside a code span is text.
  * Unreadable covers a path that is not a file at HEAD, a link, a file over 256 KiB, text that is
  * not UTF-8 or holds a NUL, a project with no commit, a project folder that is not its
- * repository's top level, and a fence or a comment that never closes: such a file may hide items,
- * so it never reads as done. The size is read from the tree before any content is, and nothing on
- * disk is followed.
+ * repository's top level, and a file that is more than plain lists, headings and text. The size
+ * is read from the tree before any content is, and nothing on disk is followed.
+ *
+ * `newer` is the later commit the run would start from. It can only take items away, so nobody who
+ * pushes to that branch gives this computer work.
  */
 export function nextChecklistItem(
   directory: string,
   path: string,
   taken: ReadonlySet<string>,
+  newer: string | null = null,
 ): ChecklistItem {
-  const bytes = readAtHead(directory, path);
+  const own = itemsAt(directory, path, 'HEAD');
+  if ('kind' in own) return own;
+  const left = newer === null ? own : itemsAt(directory, path, newer);
+  if ('kind' in left) return left;
+  const items = own.items.filter((item) => left.items.includes(item));
+  const next = items.find((item) => !taken.has(item));
+  if (next !== undefined) return { kind: 'item', text: next };
+  return { kind: items.length ? 'held' : 'done' };
+}
+
+/** The open items of the file at one commit, as a run is given them. */
+function itemsAt(
+  directory: string,
+  path: string,
+  commit: string,
+): { items: string[] } | Extract<ChecklistItem, { kind: 'unreadable' }> {
+  const bytes = readAt(directory, path, commit);
   if (!bytes) return { kind: 'unreadable' };
   let text: string;
   try {
@@ -48,80 +69,72 @@ export function nextChecklistItem(
     return { kind: 'unreadable' };
   }
   if (text.includes('\0')) return { kind: 'unreadable' };
-  let open: string | null = null;
-  let comment = false;
-  let unchecked = 0;
-  for (const raw of text.split(/\r\n|\n|\r/)) {
-    if (comment) {
-      if (raw.includes('-->')) comment = false;
-      continue;
-    }
-    const fence = FENCE.exec(raw)?.[1];
-    if (open) {
-      if (fence?.[0] === open[0] && fence.length >= open.length && raw.trim() === fence)
-        open = null;
-      continue;
-    }
-    if (fence) {
-      open = fence;
-      continue;
-    }
-    // A comment that closes on its line goes, wherever it stands, and the line is read up to one
-    // that stays open. Such a comment hides the lines to its close only when nothing but markers
-    // stands before it. After text the next list item ends the paragraph, so the opener is text.
-    const { text: line, open: left } = visible(raw);
-    if (left && MARKERS.test(line)) comment = true;
-    const match = BOX.exec(line);
-    if (match?.[1] !== ' ') continue;
-    const item = itemText(match[2] ?? '');
-    if (!item) continue;
-    unchecked += 1;
-    if (!taken.has(item)) return { kind: 'item', text: item };
-  }
-  // A block still open at the end hides what follows it, so the file cannot say it is done.
-  if (open || comment) return { kind: 'unreadable' };
-  return { kind: unchecked ? 'held' : 'done' };
+  const read = openItems(text);
+  if ('line' in read) return { kind: 'unreadable', line: read.line };
+  return { items: read.items.map(itemText).filter(Boolean) };
 }
 
 /**
- * A line with its closed comments dropped, cut where a comment that stays open begins. A comment
- * marker inside a code span is text, and a code span inside a comment is part of the comment:
- * whichever opens first wins.
+ * The open items of a file, or its first line that this reader does not follow. Nobody watches
+ * what an item starts, so the reader takes only lines that mean the same to it as to a full
+ * Markdown parser. It refuses the whole file at any other line. That one could hide items below
+ * it, or make an item of a line that a person does not see as one.
  */
-function visible(raw: string): { text: string; open: boolean } {
-  let text = '';
-  let at = 0;
-  for (;;) {
-    const comment = raw.indexOf('<!--', at);
-    const tick = raw.indexOf('`', at);
-    if (comment < 0 && tick < 0) return { text: text + raw.slice(at), open: false };
-    if (tick >= 0 && (comment < 0 || tick < comment)) {
-      let run = tick;
-      while (raw[run] === '`') run += 1;
-      const close = closingRun(raw, run, run - tick);
-      // A run with no match is plain backticks. A span is kept whole, markers and all.
-      const next = close < 0 ? run : close + (run - tick);
-      text += raw.slice(at, next);
-      at = next;
+export function openItems(text: string): { items: string[] } | { line: number } {
+  const items: string[] = [];
+  /** Where the text of each list line around this one starts. */
+  const lists: number[] = [];
+  let paragraph = false;
+  for (const [index, line] of text.split(/\r?\n/).entries()) {
+    const refused = { line: index + 1 };
+    if (/^[ \t]*$/.test(line)) {
+      paragraph = false;
       continue;
     }
-    text += raw.slice(at, comment);
-    const end = raw.indexOf('-->', comment + 4);
-    if (end < 0) return { text, open: true };
-    at = end + 3;
+    const indent = /^ */.exec(line)?.[0].length ?? 0;
+    const said = line.slice(indent);
+    if (/^\t|\r/.test(said) || line.includes('<!--')) return refused;
+    if (OTHER_BLOCK.test(said) || UNDERLINE.test(line)) return refused;
+    const outer = lists.length;
+    while (lists.length && indent < (lists.at(-1) ?? 0)) lists.pop();
+    const listed = LISTED.exec(line);
+    if (!listed) {
+      if (MARKED.test(line)) return refused;
+      // Four spaces make it code, or more of the text above even when it looks like a heading.
+      if (indent - (lists.at(-1) ?? 0) > 3) return refused;
+      paragraph = !/^#{1,6}(?:\s|$)/.test(said);
+      continue;
+    }
+    const [, , mark, space, rest] = listed;
+    // Four spaces make it code or more of the text above. A number above 1 ends no paragraph.
+    if (indent - (lists.at(-1) ?? 0) > 3) return refused;
+    if (paragraph && outer === lists.length && /^\d/.test(mark) && Number.parseInt(mark, 10) !== 1)
+      return refused;
+    if (OTHER_BLOCK.test(rest) || MARKED.test(rest) || /^#{1,6}(?:\s|$)/.test(rest)) return refused;
+    // `- ---` is a rule across the page, which ends the list.
+    if (/^(?:[-*_] *){2,}$/.test(rest)) return refused;
+    const box = BOX.exec(rest);
+    // The text of a box alone could follow on the next line.
+    if (!box && /^\[[ xX]\](?:\s|$)/.test(rest)) return refused;
+    lists.push(indent + mark.length + space.length);
+    paragraph = true;
+    if (box?.[1] === ' ') items.push(box[2]);
   }
+  return { items };
 }
 
-/** Where a run of exactly `length` backticks starts, at or after `from`. */
-function closingRun(raw: string, from: number, length: number): number {
-  let at = raw.indexOf('`', from);
-  while (at >= 0) {
-    let end = at;
-    while (raw[end] === '`') end += 1;
-    if (end - at === length) return at;
-    at = raw.indexOf('`', end);
-  }
-  return -1;
+/** Whether a change to a list ticks open items and no more, so it gives a loop no new work. */
+export function onlyTicks(before: string, after: string): boolean {
+  const [old, next] = [before.split('\n'), after.split('\n')];
+  const open = new RegExp(`^( *${MARK} +)\\[ \\]`);
+  return (
+    old.length === next.length &&
+    old.every(
+      (line, at) =>
+        line === next[at] ||
+        ['$1[x]', '$1[X]'].some((ticked) => line.replace(open, ticked) === next[at]),
+    )
+  );
 }
 
 /** The first message of a checklist run. The item sits in a fixed frame as plain text. */
@@ -143,8 +156,8 @@ function itemText(rest: string): string {
   return cut.trim();
 }
 
-/** The committed bytes of a regular file at HEAD, or null for anything else. */
-function readAtHead(directory: string, path: string): Buffer | null {
+/** The committed bytes of a regular file at a commit, or null for anything else. */
+function readAt(directory: string, path: string, commit: string): Buffer | null {
   try {
     // A folder inside another repository would read that repository's files.
     const top = git(directory, ['rev-parse', '--show-toplevel'])
@@ -157,7 +170,7 @@ function readAtHead(directory: string, path: string): Buffer | null {
       'ls-tree',
       '-z',
       '-l',
-      'HEAD',
+      commit,
       '--',
       path,
     ]).toString('utf8');

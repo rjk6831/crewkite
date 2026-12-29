@@ -172,7 +172,7 @@ pnpm crewkite landing check <project-id>
 pnpm crewkite landing undo <landing-id> --confirm
 ```
 
-In the 1.3.0 candidate, [Landing](../../docs/landing.md) can take a finished change to a local branch, a pull request, a merge or a deploy. It starts off in each project. The thread needs Balanced or Glide and at least one check in the thread or the Landing rules. Checks run in the [command sandbox](../../docs/away.md#the-sandbox) on macOS or Linux. Linux needs Bubblewrap, `socat` and `ripgrep`.
+In the 1.4.0 candidate, [Landing](../../docs/landing.md) can take a finished change to a local branch, a pull request, a merge or a deploy. It starts off in each project. The thread needs Balanced or Glide and at least one check in the thread or the Landing rules. Checks run in the [command sandbox](../../docs/away.md#the-sandbox) on macOS or Linux. Linux needs Bubblewrap, `socat` and `ripgrep`.
 
 - To open a pull request, the project needs a GitHub remote and a signed-in GitHub CLI (`gh`).
 - To merge, name a scanner and use a reviewer from a provider that wrote none of the change. A change gets at most two repairs. The base branch must require at least one check that a GitHub app runs. All required checks must pass.
@@ -245,10 +245,12 @@ Every command, the task commands included, uses one table.
 
 With `--json` every line is one object that `CliJsonLineSchema` in `packages/contracts/src/cli.ts` accepts. The values of `kind` are `event` for a thread event (agent events, turn and thread records, stored messages), `result` for the controller's answer to a command with its reason and next step, `turn-end` with the status of the followed turn, `thread` for a thread read, `threads` for the list and `error`. Each line carries the `v` set by [`CLI_JSON_LINE_VERSION`](../../packages/contracts/src/cli.ts).
 
-From 1.1.4 to the [1.3.0 candidate](../../docs/preview.md#upgrade-from-114), `v` moves from 28 to 30. The local 1.2.0 candidate used 29. Scripts that read version 28 need both changes.
+From 1.1.4 to the [1.4.0 candidate](../../docs/preview.md#upgrade-from-114), `v` moves from 28 to 30. The local 1.2.0 candidate used 29. Scripts that read version 28 need both changes.
 
 - Version 29 adds the optional `sandbox` on a check's run, with the sites it could reach and the ones it was kept from. It also adds the optional `landing` on a thread and its crew chain, and the answers to the `landing` commands.
 - Version 30 adds the optional `inLine` to a thread's landing when other changes in the project are ahead of it.
+
+Readers moving from version 28 also need to accept a turn with `changed` and a thread with an empty `pendingMerge.paths` list. The list from `ReadRecipes` no longer includes `available.checklistWork`. A loop can take its work from a checklist.
 
 Version 28 adds the stop reason and the failure kind `held`, for a turn CrewKite kept from its provider while nobody was there. In version 28 a `permission.requested` event can also carry `files`. Its `paths` list names the files and `whole` says whether their displayed contents are complete. The options can include `allow-project`. Version 27 adds `away` to the answers a permission ask can have, for one CrewKite refused while nobody was there. Version 26 identifies built-in tiered crews with the optional `tiered` flag. Version 25 adds the closing steps, findings and check boundary on a turn. Version 24 adds the optional `accountSet` on a plan card's slice and the refusal reasons `budget-reached` and `budget-cap-reached` for a send stopped by an API budget. Version 23 adds the thread's optional `accountSet`, 1 or 2, which a 1.0.0 thread leaves out and reads as set 1, and its optional `setPause` when every provider in the set reached a limit. CrewKite 1.0.0 wrote `v: 21`. CrewKite 0.4.0 wrote `v: 19`. The family list can name Grok. The plan graph pick can now carry the `feature-loop` rule for Long run. A plan slice can carry an `openFinding` when a fix fails the syntax gate and the earlier candidate merges. Scripts that match `v` need to read the new shape before accepting a newer version. A `result` line for a send also carries `admission`: `started` or `handed-on` with the turn ID, `queued` with the message ID, or `refused` with a reason, a message and the next step. A refused send exits 2 and never waits for a turn. That number names one fixed shape, the embedded thread, turn, message and event shapes included: the CLI's schema test pins a hash of the whole shape, so a change to any of them moves `v`.
 

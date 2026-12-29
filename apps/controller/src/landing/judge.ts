@@ -20,18 +20,20 @@ export type Push = {
   policy: LandingPolicy;
   /** The commands of the landing's checks, with the scripts behind them. */
   commands: readonly string[];
+  /** The files that loops of the project take their work from. */
+  lists: ReadonlySet<string>;
 };
 
 /** Everything that waits for the person, cut to what a record holds. `more` counts the rest. */
 export function judgePush(push: Push): { findings: LandingFinding[]; more: number } {
-  const { repository, from, commit, change, policy, commands } = push;
+  const { repository, from, commit, change, policy, commands, lists } = push;
   const side = (oid: string) => sideText(repository, oid);
   const checks = checkFiles(
     committedReader(repository, from, PROGRAM_BYTES),
     commands,
     change.files.map(({ path }) => path),
   );
-  const found = findingsIn({ change, policy, checks, side, whole: true });
+  const found = findingsIn({ change, policy, checks, lists, side, whole: true });
   const known = new Set(found.map(({ rule, path }) => `${rule}\0${path}`));
   const commits = pushedCommits(repository, from, commit);
   if (!commits)
@@ -50,6 +52,7 @@ export function judgePush(push: Push): { findings: LandingFinding[]; more: numbe
       change: readChange(repository, parent, id),
       policy,
       checks,
+      lists,
       side,
       whole: false,
     })) {

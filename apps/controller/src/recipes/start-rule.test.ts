@@ -783,6 +783,7 @@ const base: PreconditionInput = {
   },
   unready: null,
   checklist: null,
+  issues: null,
 };
 const table = (change: Partial<PreconditionInput['table']>) => ({
   table: { ...base.table, ...change },

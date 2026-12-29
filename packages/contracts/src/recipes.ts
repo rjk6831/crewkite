@@ -15,6 +15,7 @@ import {
   MAX_CREW_BUILDERS,
   MAX_PLAN_SLICES,
 } from './chat.ts';
+import { GitHubRepositorySchema } from './github-effects.ts';
 import { MAX_LANE_FIXES, MAX_LANE_ROUNDS } from './plan-lanes.ts';
 import { MeteredFamilySchema } from './usage-stop.ts';
 
@@ -144,6 +145,12 @@ export type PlanRecipeBudget = z.infer<typeof PlanRecipeBudgetSchema>;
  * A run that is running, asked, ready or accepted holds its item, and the next start passes that
  * item over. Accept moves no HEAD, so an accepted item reads unchecked there until the change is
  * committed. An item edited after a run took it is a new item.
+ *
+ * issues: the oldest open issue of a GitHub repository that carries a label. Anyone can write an
+ * issue on a public repository, so one counts only when a person who can write to that repository
+ * put the label on it, and only while it reads as it did then (ADR 0099). The recipe names the
+ * repository, so a changed Git remote never points the loop at another one. One label starts one
+ * run, whatever came of it.
  */
 export const PlanRecipeFeatureSchema = z.strictObject({
   id: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/),
@@ -158,11 +165,60 @@ export const PlanRecipeWorkSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('request'), text: prose(1, 8000) }),
   z.strictObject({ kind: z.literal('checklist'), path: projectPath }),
   z.strictObject({
+    kind: z.literal('issues'),
+    repository: GitHubRepositorySchema,
+    /** As GitHub names it, in any case. GitHub allows 50 characters. */
+    label: line(50).refine((value) => value === value.trim(), 'A label without outer spaces.'),
+  }),
+  z.strictObject({
     kind: z.literal('long-run'),
     features: z.array(PlanRecipeFeatureSchema).min(1).max(24),
   }),
 ]);
 export type PlanRecipeWork = z.infer<typeof PlanRecipeWorkSchema>;
+
+/** The work a run took from GitHub: which issue, who gave it the label and when. */
+export const PlanRecipeIssueSchema = z.strictObject({
+  repository: GitHubRepositorySchema,
+  number: z.number().int().min(1),
+  /** The person whose label made it work. They could write to the repository when it was read. */
+  by: line(100),
+  labeledAt: timestamp,
+});
+export type PlanRecipeIssue = z.infer<typeof PlanRecipeIssueSchema>;
+
+/** Why a labelled issue is not work. The person labels it again once its text is what they want. */
+export const IssueRefusalSchema = z.enum([
+  /** Its title or text changed after the label. */
+  'changed',
+  /** Somebody else edited it so shortly before the label that the person may not have seen it. */
+  'just-edited',
+  /** A program put the label on it, or a person who cannot write to the repository. */
+  'labeller',
+  /** More text than a request takes. */
+  'long',
+  /** Its newest label is not among the events GitHub returned. */
+  'unclear',
+]);
+export type IssueRefusal = z.infer<typeof IssueRefusalSchema>;
+
+/** `owner/name`, with the host in front of it when that is not github.com. */
+export const repositoryName = ({ host, owner, name }: z.infer<typeof GitHubRepositorySchema>) =>
+  `${/^github\.com$/i.test(host) ? '' : `${host}/`}${owner}/${name}`;
+
+/** A recipe's work on one line: the request's first line, or where the work comes from. */
+export function planWorkLine(work: PlanRecipeWork): string {
+  switch (work.kind) {
+    case 'request':
+      return work.text.split('\n')[0] ?? '';
+    case 'checklist':
+      return `Checklist ${work.path}`;
+    case 'issues':
+      return `Issues of ${repositoryName(work.repository)} labelled ${work.label}`;
+    case 'long-run':
+      return `Long run: ${work.features.map((feature) => feature.id).join(', ')}`;
+  }
+}
 
 /**
  * One check the run turns on, as the command the person wrote. The thread labels it the way it
@@ -248,7 +304,8 @@ const ruleTarget = (crew: ChatCrew, to: PlanAssignRule['to']) =>
     : crewBuilders(crew).find((builder) => builder.name === to)?.selection;
 
 /**
- * The lowest schema that holds the recipe: 2 once it has a graph or names a builder, else 1. A
+ * The lowest schema that holds the recipe: 2 once it has a graph, names a builder or takes its work
+ * from features or from GitHub issues, else 1. A
  * writer that uses it leaves a recipe with neither on schema 1, with the file and the hash it had.
  */
 export const planRecipeSchemaFor = (recipe: {
@@ -258,6 +315,7 @@ export const planRecipeSchemaFor = (recipe: {
 }): 1 | 2 =>
   recipe.graph !== undefined ||
   recipe.work?.kind === 'long-run' ||
+  recipe.work?.kind === 'issues' ||
   recipe.crew.builders !== undefined ||
   recipe.crew.members.some((member) => member.name !== undefined)
     ? 2
@@ -353,7 +411,9 @@ export const PlanRecipeSchema = z
   )
   .refine(
     // A checklist run is asked to tick its item, and a report writes nothing.
-    (recipe) => recipe.shape !== 'report' || recipe.work?.kind !== 'checklist',
+    (recipe) =>
+      recipe.shape !== 'report' ||
+      (recipe.work?.kind !== 'checklist' && recipe.work?.kind !== 'issues'),
     'A report recipe takes a fixed request.',
   )
   .refine(
@@ -512,7 +572,30 @@ export const PlanScheduleNoteSchema = z.discriminatedUnion('code', [
   z.strictObject({ code: z.literal('recipe-changed'), at: timestamp }),
   z.strictObject({ code: z.literal('recipe-missing'), at: timestamp }),
   z.strictObject({ code: z.literal('recipe-invalid'), at: timestamp }),
-  z.strictObject({ code: z.literal('checklist-unreadable'), at: timestamp, path: projectPath }),
+  z.strictObject({
+    code: z.literal('checklist-unreadable'),
+    at: timestamp,
+    path: projectPath,
+    /** The first line the reader does not follow. Absent when the file itself could not be read. */
+    line: z.number().int().min(1).optional(),
+  }),
+  /** No labelled issue is work now. `passed` is the oldest one that has the label and is not. */
+  z.strictObject({
+    code: z.literal('issues-none'),
+    at: timestamp,
+    repository: GitHubRepositorySchema,
+    label: line(50),
+    passed: z
+      .strictObject({
+        number: z.number().int().min(1),
+        why: IssueRefusalSchema,
+        /** How many labelled issues were passed over, this one counted. */
+        count: z.number().int().min(1),
+      })
+      .optional(),
+  }),
+  /** GitHub did not list the issues, or did not say who may write. The next start asks again. */
+  z.strictObject({ code: z.literal('issues-unread'), at: timestamp, reason: line(300) }),
   /** A start the controller refused for a reason no other note names, in its own sentence. */
   z.strictObject({ code: z.literal('start-refused'), at: timestamp, reason: line(300) }),
   z.strictObject({ code: z.literal('run-active'), at: timestamp }),
@@ -559,6 +642,27 @@ const plural = (value: number, one: string, many: string) =>
 export const planScheduleMissedLine = (runs: number) =>
   `Skipped ${plural(runs, 'run', 'runs')} while CrewKite was closed.`;
 
+const ISSUE_REFUSED: Record<IssueRefusal, string> = {
+  changed:
+    'changed after it got the label. Read it again, then take the label off and put it back on.',
+  'just-edited':
+    'was edited by somebody else in the ten minutes before it got the label. Read it again, then take the label off and put it back on.',
+  labeller:
+    'got its label from a program, or from somebody who cannot write to the repository. A person who can has to label it.',
+  long: 'is longer than a request can be. Shorten it, then label it again.',
+  unclear: 'has too many events to see who labelled it. Take the label off and put it back on.',
+};
+
+/** Why a labelled issue is not work, and how many others are not. */
+function issueLine(
+  repository: z.infer<typeof GitHubRepositorySchema>,
+  { number, why, count }: { number: number; why: IssueRefusal; count: number },
+): string {
+  const more =
+    count > 1 ? ` ${plural(count - 1, 'more issue waits', 'more issues wait')} too.` : '';
+  return `Issue ${number} of ${repositoryName(repository)} ${ISSUE_REFUSED[why]}${more}`;
+}
+
 /** The one line a person reads for a schedule note. */
 export function planScheduleLine(note: PlanScheduleNote): string {
   switch (note.code) {
@@ -584,7 +688,15 @@ export function planScheduleLine(note: PlanScheduleNote): string {
     case 'recipe-invalid':
       return 'Paused. The recipe file no longer reads as a recipe. Open the recipe to see why.';
     case 'checklist-unreadable':
-      return `Paused. ${note.path} cannot be read. Fix the file, then resume.`;
+      return note.line === undefined
+        ? `Paused. ${note.path} cannot be read. Fix the file, then resume.`
+        : `Paused. CrewKite does not follow line ${note.line} of ${note.path}. Keep the file to headings, text and plain lists, then resume.`;
+    case 'issues-none':
+      return note.passed
+        ? `Did not start. ${issueLine(note.repository, note.passed)}`
+        : `Did not start. ${repositoryName(note.repository)} has no new open issue labelled ${note.label}.`;
+    case 'issues-unread':
+      return `Did not start. CrewKite could not read the issues. ${note.reason}`;
     case 'start-refused':
       return `Paused. The run could not start. ${note.reason}`;
     case 'run-active':
@@ -668,6 +780,8 @@ export const PlanRecipeRunSchema = z.strictObject({
    * 500 characters.
    */
   item: line(500).nullable(),
+  /** The GitHub issue the run took. `item` then holds its number and title. */
+  issue: PlanRecipeIssueSchema.optional(),
   feature: z
     .strictObject({
       id: PlanRecipeFeatureSchema.shape.id,
@@ -796,7 +910,7 @@ export const PlanRecipesReadSchema = z.strictObject({
    * The choices this controller lets a recipe use, read from the options that switch them. A
    * client offers a choice only while it is on, so turning an option on brings it back.
    */
-  available: z.strictObject({ checklistWork: z.boolean(), reportRuns: z.boolean() }),
+  available: z.strictObject({ reportRuns: z.boolean() }),
 });
 export type PlanRecipesRead = z.infer<typeof PlanRecipesReadSchema>;
 

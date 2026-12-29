@@ -16,11 +16,18 @@ import { policyDigest } from './records.ts';
 export class NightPasses {
   private readonly away: () => AwayRecord | null;
   private readonly now: () => string;
+  /** Whether the organization of this computer lets a pass count. */
+  private readonly allowed: () => boolean;
   private pass: NightPass | null = null;
 
-  constructor(away: () => AwayRecord | null, now: () => string) {
+  constructor(
+    away: () => AwayRecord | null,
+    now: () => string,
+    allowed: () => boolean = () => true,
+  ) {
     this.away = away;
     this.now = now;
+    this.allowed = allowed;
   }
 
   /** Opens a pass for the time away that runs, and never past its end. Null when none runs. */
@@ -42,6 +49,7 @@ export class NightPasses {
     const record = this.away();
     const open =
       this.pass &&
+      this.allowed() &&
       isAway(record, now) &&
       record.since === this.pass.since &&
       Date.parse(now) < Date.parse(this.pass.until);

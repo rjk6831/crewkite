@@ -10,6 +10,7 @@ import {
   type LandingRead,
   LandingReadSchema,
   LandingRecordCheckSchema,
+  organizationLines,
 } from '@crewkite/contracts';
 import {
   draftOf,
@@ -23,6 +24,7 @@ import {
   policyOf,
   recordNote,
   repositoryName,
+  spotCheckWords,
   stateLabel,
 } from '../../../desktop/src/renderer/landing/model.ts';
 import { crewkiteHome } from '../settings.ts';
@@ -70,10 +72,11 @@ Rules for set:
                  A program of yours that can stop a change there. It runs as you, outside the
                  sandbox. none removes it
   --repairs n  --minutes n  --per-day n  --files n  --lines n  --usage-left percent
+  --spot-check n One change in n waits for you although every gate let it through. 0 for none
 
 merge and deploy take a scanner, a review by another provider (other-family) and 2 repairs at most.
 
-merge and deploy put changes on your base branch with no person reading them. A script could run
+merge and deploy can put changes on your base branch with no person reading them. A script could run
 this command, so those two levels are switched on, loosened, started and resumed in the CrewKite
 window. They count until CrewKite closes, and it asks again after each start. Reading, stopping,
 pausing and tighter rules work here at every level. Looser rules below merge wait until no turn
@@ -93,6 +96,7 @@ const LIMIT_OPTIONS = {
   files: 'files',
   lines: 'lines',
   'usage-left': 'usageLeft',
+  'spot-check': 'spotCheck',
 } as const;
 
 const listText = (values: readonly string[], none: string) =>
@@ -131,10 +135,25 @@ export function landingText(read: LandingRead): string {
       const hook = policy.hooks[gate];
       return hook ? [[GATE_LABELS[gate], hook.path]] : [];
     }),
-    ...LIMITS.map(({ id, label }) => [label, policy.limits[id].toLocaleString('en-US')]),
+    ...LIMITS.map(({ id, label }) =>
+      id === 'spotCheck'
+        ? ['Spot check', spotCheckWords(policy.limits.spotCheck)]
+        : [label, policy.limits[id].toLocaleString('en-US')],
+    ),
   ];
-  const width = Math.max(...rows.map(([name]) => name.length));
-  const lines = rows.map(([name, value]) => `${name.padEnd(width)}  ${value}`);
+  const { organization } = read;
+  const theirs = organization?.rules ? organizationLines(organization.rules) : [];
+  const labels = [...rows.map(([name = '']) => name), ...theirs.map(({ label }) => label)];
+  const width = Math.max(...labels.map((label) => label.length));
+  const lines = rows.map(([name = '', value]) => `${name.padEnd(width)}  ${value}`);
+  if (organization?.problem) lines.unshift(organization.problem);
+  if (organization?.rules)
+    lines.push(
+      '',
+      `${organization.rules.organization} sets rules on this computer. Yours can be tighter and never looser.`,
+      ...theirs.map(({ label, says }) => `${label.padEnd(width)}  ${says}`),
+      ...(read.logWaits ? [read.logWaits] : []),
+    );
   const paused = pausedLine(read);
   if (paused) lines.unshift(paused);
   if (read.unconfirmed) lines.unshift(read.unconfirmed);
@@ -211,6 +230,7 @@ export async function runLandingCommand(args: string[], io: Io, connect: Connect
         files: { type: 'string' },
         lines: { type: 'string' },
         'usage-left': { type: 'string' },
+        'spot-check': { type: 'string' },
       },
     });
     json = values.json === true;

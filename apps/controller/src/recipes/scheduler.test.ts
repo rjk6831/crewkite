@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
@@ -23,7 +23,7 @@ import { laneCopy, laneFolder } from '../chat/plan-lanes.ts';
 import { chatScratchDirectory } from '../chat/scratch-folder.ts';
 import { Controller, type ControllerOptions } from '../commands/controller.ts';
 import { git } from '../host/source.ts';
-import { installedTools, setup } from '../store/controller-fixture.ts';
+import { fakeGh, installedTools, setup } from '../store/controller-fixture.ts';
 import { settleRun } from './scheduler.ts';
 
 const MINUTE = 60_000;
@@ -98,7 +98,11 @@ function lockPath(t: TestContext) {
  * starts a real timer, a provider or a network call, and no client is attached until the test
  * says so.
  */
-async function open(t: TestContext, turns: ChatScriptStep[][]) {
+async function open(
+  t: TestContext,
+  turns: ChatScriptStep[][],
+  over: Partial<ControllerOptions> = {},
+) {
   lockPath(t);
   const timers: Timer[] = [];
   /** What the webhook was sent for schedules. Thread events go to the same address. */
@@ -106,8 +110,6 @@ async function open(t: TestContext, turns: ChatScriptStep[][]) {
   const options = {
     chatAdapters: new Map([['openai', createScriptedChatAdapter({ family: 'openai', turns })]]),
     identity: { name: 'Fixture owner', email: 'owner@example.invalid' },
-    // The app keeps checklist work off. These tests hold the scheduler's side of it.
-    checklistWork: true,
     scheduleStarts: (work: () => void, ms: number) => {
       const timer = { work, ms, cancelled: false, fired: false };
       timers.push(timer);
@@ -120,6 +122,7 @@ async function open(t: TestContext, turns: ChatScriptStep[][]) {
       if (post.schedule !== undefined) posts.push(post);
       return new Response(null, { status: 204 });
     }) as typeof fetch,
+    ...over,
   } satisfies Partial<ControllerOptions>;
   const context = await setup(t, options);
   const { command, clock } = context;
@@ -1160,7 +1163,7 @@ test('a catch-up start waits for the first reading after launch and keeps the co
 // the usage passes that start over, so no run takes work from a version that no longer runs. A
 // checklist start passes over the items runs hold, also one taken while the usage was read. A
 // start the controller refuses for its own reason pauses the schedule with that sentence, and
-// Resume lifts it. With checklist work off, a loop armed while it was on starts nothing and pauses.
+// Resume lifts it. A list with a line the reader does not follow pauses the loop and names the line.
 test('saving arms, a file change pauses, saving again lifts the pause, and forgetting cancels the timer', {
   timeout: 60000,
 }, async (t) => {
@@ -1411,34 +1414,97 @@ test('saving arms, a file change pauses, saving again lifts the pause, and forge
   );
   assert.deepEqual([h.schedule(again.id)?.state, h.schedule(again.id)?.note], ['active', null]);
 
-  // The app keeps checklist work off. A loop armed while it was on starts nothing after that: its
-  // start is refused with the save's sentence, and the loop pauses.
-  for (const action of ['pause', 'resume'] as const)
-    assert.equal(
-      (
-        await h.run('SetRecipeSchedule', {
-          recipeId: action === 'pause' ? again.id : todo.id,
-          action,
-        })
-      ).outcome,
-      'applied',
-    );
+  // A list with a line the reader does not follow starts nothing, though an item is open above it.
+  writeFileSync(join(h.source.directory, 'TODO.md'), '- [ ] fourth item\n\n```\n- [ ] x\n```\n');
+  git(
+    h.source.directory,
+    ['commit', '-q', '--only', '-m', 'test: a list with code', '--', 'TODO.md'],
+    undefined,
+    { name: 'Fixture owner', email: 'owner@example.invalid', at: h.clock.now() },
+  );
+  for (const [recipeId, action] of [
+    [again.id, 'pause'],
+    [todo.id, 'resume'],
+  ] as const)
+    assert.equal((await h.run('SetRecipeSchedule', { recipeId, action })).outcome, 'applied');
   const ran = h.runs(todo.id).length;
-  const off = await h.restart({ checklistWork: false });
-  off.clientsChanged(1);
-  await h.quiet();
   h.clock.advance(30 * MINUTE);
-  for (const timer of h.pending()) await h.fire(timer);
+  for (const waiting of h.pending()) await h.fire(waiting);
   await h.quiet();
   const kept = h.schedule(todo.id);
-  assert.deepEqual(
-    [h.runs(todo.id).length, kept?.state, kept?.note?.code],
-    [ran, 'paused', 'start-refused'],
-  );
+  assert.deepEqual([h.runs(todo.id).length, kept?.state], [ran, 'paused']);
   assert.equal(
     kept?.note && planScheduleLine(kept.note),
-    'Paused. The run could not start. Checklist work is not available in this version. Give the loop a fixed request.',
+    'Paused. CrewKite does not follow line 3 of TODO.md. Keep the file to headings, text and plain lists, then resume.',
   );
+});
+
+test('a run starts from what the runs before it merged, and does an item that is open there', {
+  timeout: 30_000,
+}, async (t) => {
+  const h = await open(t, [nothing, nothing]);
+  const root = h.source.directory;
+  const commit = (files: Record<string, string>) => {
+    for (const [path, text] of Object.entries(files)) writeFileSync(join(root, path), text);
+    git(root, ['add', '--', ...Object.keys(files)]);
+    git(root, ['commit', '-q', '--only', '-m', 'test: work', '--', ...Object.keys(files)], '', {
+      name: 'Fixture owner',
+      email: 'owner@example.invalid',
+      at: h.clock.now(),
+    });
+    return git(root, ['rev-parse', 'HEAD']).toString().trim();
+  };
+  const own = commit({ 'TODO.md': '- [ ] first item\n- [ ] second item\n' });
+  // What the branch on GitHub holds after the first item merged. The checkout stays behind it.
+  const merged = commit({
+    'TODO.md': '- [x] first item\n- [ ] second item\n',
+    'first.mjs': 'export const first = 1;\n',
+  });
+  const over = commit({ 'TODO.md': '- [x] first item\n- [x] second item\n' });
+  git(root, ['update-ref', 'refs/keep/over', over]);
+  git(root, ['reset', '-q', '--hard', own]);
+  const asked: string[] = [];
+  let newest: string | null = merged;
+  h.controller()['landing']().startsFrom = async (projectId) => {
+    asked.push(projectId);
+    return newest;
+  };
+  const loop = await h.save(
+    h.recipeOf(
+      { kind: 'interval', everyMinutes: 30 },
+      { work: { kind: 'checklist', path: 'TODO.md' } },
+    ),
+  );
+  h.controller().clientsChanged(1);
+  const tick = async () => {
+    h.clock.advance(30 * MINUTE);
+    await h.fire(h.pending()[0]);
+  };
+  await tick();
+  await h.when(() => !!h.runs(loop.id)[0]?.endedAt);
+  const [run] = h.runs(loop.id);
+  assert.equal(run.item, 'second item');
+  const { store, home } = h.controller();
+  assert.equal(store.chatThread(run.taskId)?.base, merged);
+  assert.ok(existsSync(join(chatScratchDirectory(home, run.taskId), 'first.mjs')));
+  assert.equal(git(root, ['rev-parse', 'HEAD']).toString().trim(), own);
+  assert.ok(
+    store
+      .eventsAfter('0')
+      .some(
+        ({ payload }) =>
+          (payload as { text?: string }).text ===
+          `Run of Tidy, version 1, started by its loop. It starts from ${merged.slice(0, 7)}, the newest commit of the branch its changes merge into.`,
+      ),
+  );
+  // With every item ticked there, the loop is done, though the checkout still shows them open.
+  newest = over;
+  await tick();
+  assert.deepEqual(
+    [h.runs(loop.id).length, h.schedule(loop.id)?.state, h.schedule(loop.id)?.note?.code],
+    [1, 'stopped', 'checklist-done'],
+  );
+  assert.deepEqual(asked, [h.projectId, h.projectId]);
 });
 
 test('a feature loop retains its verified copy across restart and waits for a dependency at HEAD', {
@@ -1546,6 +1612,100 @@ test('a feature loop retains its verified copy across restart and waits for a de
   assert.equal(second.feature?.id, 'second');
   assert.equal(second.state, 'ready');
   assert.equal(second.feature?.verified?.base, git(root, ['rev-parse', 'HEAD']).toString().trim());
+});
+
+test('a feature waits for the one before it to land, and starts from its merge', {
+  timeout: 30_000,
+}, async (t) => {
+  const h = await open(t, [
+    plan,
+    builds('export const net = 1;\n'),
+    plan,
+    builds('export const net = 2;\n'),
+  ]);
+  const root = h.source.directory;
+  const head = () => git(root, ['rev-parse', 'HEAD']).toString().trim();
+  const check = 'node feature-check.mjs';
+  writeFileSync(join(root, 'feature-check.mjs'), "import './net.mjs';\n");
+  git(root, ['add', 'feature-check.mjs']);
+  git(root, ['commit', '-q', '-m', 'test: check', '--', 'feature-check.mjs'], '', {
+    name: 'Fixture owner',
+    email: 'owner@example.invalid',
+    at: h.clock.now(),
+  });
+  const own = head();
+  const loop = await h.save(
+    h.recipeOf(
+      { kind: 'interval', everyMinutes: 30 },
+      {
+        schema: 2,
+        checks: [{ command: check }],
+        work: {
+          kind: 'long-run',
+          features: [
+            { id: 'first', request: 'Update net.', checks: [check] },
+            {
+              id: 'second',
+              request: 'Extend net.',
+              checks: [check],
+              afterPrevious: true,
+            },
+          ],
+        },
+      },
+    ),
+  );
+  const landing = h.controller()['landing']();
+  let first: { running: boolean; merged: string | null } = { running: false, merged: null };
+  let newest: string | null = null;
+  landing.threadLanding = () => first;
+  landing.startsFrom = async () => newest;
+  h.controller().clientsChanged(1);
+  const tick = async () => {
+    h.clock.advance(30 * MINUTE);
+    await h.fire(h.pending()[0]);
+  };
+  await tick();
+  await h.when(() => !!h.runs(loop.id)[0]?.endedAt);
+  const [run] = h.runs(loop.id);
+  assert.equal(run.state, 'ready', run.reason ?? '');
+  // Its change is accepted and waits for the checks on GitHub.
+  first = { running: true, merged: null };
+  const accepted = await h.run(
+    'AcceptChatChanges',
+    { taskId: run.taskId, branch: 'feat/first' },
+    h.controller().store.get<Task>('task', run.taskId)?.revision ?? 0,
+  );
+  assert.equal(accepted.outcome, 'applied', JSON.stringify(accepted));
+  await h.when(() => h.runs(loop.id)[0]?.state === 'accepted');
+  await tick();
+  const waits = h.schedule(loop.id);
+  assert.deepEqual([h.runs(loop.id).length, waits?.state, waits?.note], [1, 'active', null]);
+  // It merged, and so did the work of someone else. The checkout of the person stays where it was.
+  const merged = git(root, ['rev-parse', 'feat/first']).toString().trim();
+  newest = git(root, ['commit-tree', `${own}^{tree}`, '-p', merged, '-m', 'other work'], '', {
+    name: 'Someone else',
+    email: 'else@example.invalid',
+    at: h.clock.now(),
+  })
+    .toString()
+    .trim();
+  // Taken back again, it is no ground to build on.
+  first = { running: false, merged: null };
+  await tick();
+  const missing = h.schedule(loop.id);
+  assert.deepEqual([h.runs(loop.id).length, missing?.state], [1, 'paused']);
+  assert.equal(
+    (await h.run('SetRecipeSchedule', { recipeId: loop.id, action: 'resume' })).outcome,
+    'applied',
+  );
+  first = { running: false, merged };
+  await tick();
+  await h.when(() => !!h.runs(loop.id)[1]?.endedAt);
+  const [, second] = h.runs(loop.id);
+  assert.deepEqual([second.feature?.id, second.state], ['second', 'ready']);
+  assert.equal(second.feature?.verified?.base, newest);
+  assert.equal(head(), own);
 });
 
 test('a merged check failure holds the feature until an explicit retry passes', {
@@ -1817,5 +1977,170 @@ test('a provider limit leaves its draft isolated through an explicit feature ret
   assert.equal(
     readFileSync(join(laneCopy(`${folder}-${slice.turnId}`), 'net.mjs'), 'utf8'),
     'export const net = 1;\n',
+  );
+});
+
+// Claim: a loop on GitHub issues starts a run from the oldest issue that counts, with the issue on
+// the run and its title on the thread, and it only reads GitHub. One label starts one run in the
+// project, whatever came of it and whichever loop it was, and a label put on again starts another.
+// A text changed after the label and an answer GitHub does not give pass the start over with their
+// reason and leave the loop on its grid. An issue another run took while the usage was read, and a
+// host the person never set up, start nothing.
+test('a loop on GitHub issues takes each labelled issue once and only as it was labelled', {
+  timeout: 60000,
+}, async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'ck-schedule-gh-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const gh = fakeGh(folder);
+  const h = await open(t, [fails, fails], { gitEnvironment: { PATH: gh.bin, HOME: folder } });
+  h.controller().clientsChanged(1);
+  const repository = { host: 'github.com', owner: 'acme', name: 'shop' };
+  const issue = (labeledAt: string, lastEditedAt: string | null = null) => ({
+    number: 12,
+    title: 'Add a CSV export',
+    lastEditedAt,
+    author: { login: 'visitor' },
+    editor: lastEditedAt ? { login: 'visitor' } : null,
+    timelineItems: {
+      nodes: [
+        {
+          __typename: 'LabeledEvent',
+          createdAt: labeledAt,
+          actor: { __typename: 'User', login: 'maria' },
+          label: { name: 'crewkite' },
+        },
+      ],
+    },
+  });
+  const github = (one: ReturnType<typeof issue>) =>
+    gh.answer({
+      'api label=crewkite': { json: { data: { repository: { issues: { nodes: [one] } } } } },
+      'api number=12': {
+        json: {
+          data: {
+            repository: {
+              issue: {
+                ...one,
+                state: 'OPEN',
+                bodyText: 'With a header row.',
+                labels: { nodes: [{ name: 'crewkite' }] },
+              },
+            },
+          },
+        },
+      },
+      'GET /repos/acme/shop/collaborators/maria/permission?per_page=100': {
+        json: { permission: 'write', role_name: 'maintain' },
+      },
+    });
+  const loop = (over: Partial<typeof repository> = {}) =>
+    h.recipeOf(
+      { kind: 'interval', everyMinutes: 30 },
+      {
+        schema: 2,
+        budget: { maxRuns: 9, maxUsedPercent: { openai: 80 }, maxWaiting: 3 },
+        work: { kind: 'issues', repository: { ...repository, ...over }, label: 'crewkite' },
+      },
+    );
+  const first = await h.save(loop());
+  /** Lets the next start come due and waits until it was decided. */
+  const start = async (recipeId = first.id) => {
+    const due = h.schedule(recipeId)?.nextAt;
+    h.clock.advance(30 * MINUTE);
+    for (const timer of h.pending()) await h.fire(timer);
+    await h.when(() => h.schedule(recipeId)?.nextAt !== due);
+    await h.quiet();
+  };
+  const line = (recipeId = first.id) => {
+    const note = h.schedule(recipeId)?.note;
+    return note ? planScheduleLine(note) : null;
+  };
+
+  github(issue('2026-07-20T09:00:00Z'));
+  await start();
+  await h.when(() => h.runs(first.id)[0]?.state === 'failed');
+  const [run] = h.runs(first.id);
+  assert.deepEqual(
+    [run.origin, run.item, run.issue],
+    [
+      'schedule',
+      '#12 Add a CSV export',
+      { repository, number: 12, by: 'maria', labeledAt: '2026-07-20T09:00:00Z' },
+    ],
+  );
+  const task = h.controller().store.get<Task>('task', run.taskId);
+  assert.equal(task?.title, 'Add a CSV export');
+  assert.match(task?.outcome ?? '', /^Do the work that issue 12 of acme\/shop describes\./);
+  assert.match(task?.outcome ?? '', /\n> With a header row\.$/);
+  // Three reads, and nothing CrewKite sends GitHub here could write.
+  const calls = gh.calls().map(({ argv }) => argv);
+  assert.equal(calls.length, 3);
+  for (const argv of calls)
+    assert.equal(
+      argv[1] === 'graphql'
+        ? argv.some((word) => word.startsWith('query=query('))
+        : argv[argv.indexOf('--method') + 1] === 'GET',
+      true,
+      argv.join(' '),
+    );
+
+  // The run failed. Its label is used up, for this loop and for any other of the project.
+  const other = await h.save(loop({ owner: 'Acme' }), '.crewkite/recipes/other.json');
+  await start(other.id);
+  assert.deepEqual([h.runs(first.id).length, h.runs(other.id).length], [1, 0]);
+  assert.equal(line(other.id), 'Did not start. Acme/shop has no new open issue labelled crewkite.');
+  await h.run('SetRecipeSchedule', { recipeId: other.id, action: 'pause' });
+
+  // Its text changed after the label. The reason stands beside a loop that goes on.
+  github(issue('2026-07-21T09:00:00Z', '2026-07-21T09:30:00Z'));
+  await start();
+  assert.deepEqual([h.runs(first.id).length, h.schedule(first.id)?.state], [1, 'active']);
+  assert.equal(
+    line(),
+    'Did not start. Issue 12 of acme/shop changed after it got the label. Read it again, then take the label off and put it back on.',
+  );
+
+  // GitHub does not answer.
+  gh.answer({ 'api label=crewkite': { code: 1, stderr: 'gh: Bad credentials (HTTP 401)\n' } });
+  await start();
+  assert.deepEqual([h.runs(first.id).length, h.schedule(first.id)?.state], [1, 'active']);
+  assert.equal(
+    line(),
+    'Did not start. CrewKite could not read the issues. gh: Bad credentials (HTTP 401)',
+  );
+
+  // Labelled again. Another run takes it while the usage is read, so this start passes it over.
+  github(issue('2026-07-21T10:00:00Z', '2026-07-21T09:30:00Z'));
+  const release = h.gate();
+  const reads = h.reads();
+  const due = h.schedule(first.id)?.nextAt;
+  h.clock.advance(30 * MINUTE);
+  await h.fire(h.pending()[0]);
+  while (h.reads() === reads) await new Promise((resolve) => setTimeout(resolve, 5));
+  const taken = { ...run, issue: { ...run.issue, labeledAt: '2026-07-21T10:00:00Z' } };
+  h.putRun({
+    ...taken,
+    id: `rrn_${h.id('msg').slice(4)}`,
+    recipeId: other.id,
+    taskId: h.id('tsk'),
+  } as PlanRecipeRun);
+  release();
+  await h.when(() => h.schedule(first.id)?.nextAt !== due);
+  assert.equal(h.runs(first.id).length, 1);
+
+  // Labelled once more, and it is work again.
+  github(issue('2026-07-21T11:00:00Z', '2026-07-21T09:30:00Z'));
+  await start();
+  assert.deepEqual(h.runs(first.id)[1]?.issue?.labeledAt, '2026-07-21T11:00:00Z');
+
+  // The recipe file names a host nobody set up here. gh is never asked about it.
+  const asked = gh.calls().length;
+  const elsewhere = await h.save(loop({ host: 'git.example.invalid' }), '.crewkite/recipes/x.json');
+  await h.run('SetRecipeSchedule', { recipeId: first.id, action: 'pause' });
+  await start(elsewhere.id);
+  assert.equal(gh.calls().length, asked);
+  assert.equal(
+    line(elsewhere.id),
+    'Did not start. CrewKite could not read the issues. git.example.invalid is neither github.com nor the host GH_HOST names.',
   );
 });

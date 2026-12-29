@@ -17,8 +17,10 @@ import {
   landingPolicyForms,
   MAX_LANDING_EVENTS_READ,
   MAX_LANDINGS_READ,
+  type OrganizationRead,
   RUNNING_LANDING,
   underFixedRules,
+  underOrganization,
 } from '@crewkite/contracts';
 import { hashCanonical } from '@crewkite/contracts/hash';
 import type { Store } from '../store/index.ts';
@@ -39,6 +41,15 @@ export const underPolicy = (landing: Landing, policy: LandingPolicy): boolean =>
 const fingerprint = (landingId: string, { hash: _hash, ...line }: LandingEvent): string =>
   hashCanonical({ landingId, ...line });
 
+/** One line of the record with what it belongs to. */
+export type RecordLine = {
+  sequence: number;
+  landingId: string;
+  projectId: string;
+  title: string;
+  line: LandingEvent;
+};
+
 export class LandingRecords {
   private readonly store: Store;
   /**
@@ -48,23 +59,49 @@ export class LandingRecords {
   private readonly pauses = new Map<string, LandingPause>();
   private readonly beforeChange?: () => void;
 
-  constructor(store: Store, beforeChange?: () => void) {
+  /** The rules of an organization on this computer, read again each time. */
+  readonly organization: () => OrganizationRead | null;
+  /** Told of each new line inside the transaction that writes it. */
+  wrote: (sequence: number) => void = () => {};
+  constructor(
+    store: Store,
+    beforeChange?: () => void,
+    organization: () => OrganizationRead | null = () => null,
+  ) {
     this.store = store;
     this.beforeChange = beforeChange;
+    this.organization = organization;
     for (const { body } of store.db.prepare('SELECT body FROM landing_pauses').all()) {
       const pause = LandingPauseSchema.parse(JSON.parse(body as string));
       this.pauses.set(pause.scope, pause);
     }
   }
 
-  /** The project's policy under the fixed rules, or the default until the person sets one. */
+  /**
+   * The project's policy, or the default until the person sets one. It keeps to the fixed rules and
+   * to those of an organization, whatever was saved, and nothing lands while the organization's do
+   * not check out.
+   */
   policy(projectId: string): { policy: LandingPolicy; updatedAt: string | null } {
+    const { policy: saved, updatedAt } = this.saved(projectId);
+    const policy = underFixedRules(saved);
+    const organization = this.organization();
+    if (!organization) return { policy, updatedAt };
+    const { rules } = organization;
+    return {
+      policy: rules ? underOrganization(policy, rules) : { ...policy, level: 'off' },
+      updatedAt,
+    };
+  }
+
+  /** The project's policy as the person saved it. */
+  saved(projectId: string): { policy: LandingPolicy; updatedAt: string | null } {
     const row = this.store.db
       .prepare('SELECT body,updated_at FROM landing_policies WHERE project_id=?')
       .get(projectId);
     if (!row) return { policy: DEFAULT_LANDING_POLICY, updatedAt: null };
     return {
-      policy: underFixedRules(LandingPolicySchema.parse(JSON.parse(row.body as string))),
+      policy: LandingPolicySchema.parse(JSON.parse(row.body as string)),
       updatedAt: row.updated_at as string,
     };
   }
@@ -153,9 +190,36 @@ export class LandingRecords {
       ...(facts.length ? { facts } : {}),
       previous: this.newest(landing.projectId),
     });
-    this.store.db
+    const { lastInsertRowid } = this.store.db
       .prepare('INSERT INTO landing_events(landing_id,body) VALUES (?,?)')
       .run(landing.id, JSON.stringify({ ...event, hash: fingerprint(landing.id, event) }));
+    this.wrote(Number(lastInsertRowid));
+  }
+
+  /** The lines after that one, over every project, oldest first. */
+  after(sequence: number, limit: number): RecordLine[] {
+    return this.store.db
+      .prepare(
+        `SELECT e.sequence,e.landing_id AS id,e.body AS line,l.project_id AS project,
+        json_extract(l.body,'$.title') AS title
+        FROM landing_events e JOIN landings l ON l.id=e.landing_id
+        WHERE e.sequence>? ORDER BY e.sequence LIMIT ?`,
+      )
+      .all(sequence, limit)
+      .map((row) => ({
+        sequence: Number(row.sequence),
+        landingId: row.id as string,
+        projectId: row.project as string,
+        title: row.title as string,
+        line: JSON.parse(row.line as string) as LandingEvent,
+      }));
+  }
+
+  /** How many lines there are after that one. */
+  countAfter(sequence: number): number {
+    return this.store.db
+      .prepare('SELECT count(*) AS total FROM landing_events WHERE sequence>?')
+      .get(sequence)?.total as number;
   }
 
   /** The fingerprint of the newest line of the project's record. */
@@ -201,6 +265,40 @@ export class LandingRecords {
       wrote.set(event.hash, landingId);
     }
     return { ...read, broken: null };
+  }
+
+  /** The projects that have landing on, and those where a landing moved since then. */
+  lines(since: string): string[] {
+    return this.store.db
+      .prepare(
+        `SELECT project_id AS id FROM landing_policies WHERE json_extract(body,'$.level')!='off'
+        UNION SELECT project_id FROM landings WHERE json_extract(body,'$.updatedAt')>=?`,
+      )
+      .all(since)
+      .map(({ id }) => id as string);
+  }
+
+  /** Every landing, oldest first, of the project's threads where one moved since then. */
+  movedSince(projectId: string, since: string): Landing[] {
+    return this.landings(
+      `project_id=? AND task_id IN
+      (SELECT task_id FROM landings WHERE project_id=? AND json_extract(body,'$.updatedAt')>=?)`,
+      projectId,
+      projectId,
+      since,
+    );
+  }
+
+  /** When a landing came to its end. An Undo writes to it later and does not move that. */
+  endOf({ id, updatedAt }: Landing): string {
+    const row = this.store.db
+      .prepare(
+        `SELECT json_extract(body,'$.at') AS at FROM landing_events
+        WHERE landing_id=? AND json_extract(body,'$.state') IN ('landed','held','stopped')
+        ORDER BY sequence LIMIT 1`,
+      )
+      .get(id);
+    return (row?.at as string | undefined) ?? updatedAt;
   }
 
   /** The project's newest landings that opened a pull request. */
@@ -291,7 +389,7 @@ export class LandingRecords {
   read(
     projectId: string,
     taskId?: string,
-  ): Omit<LandingRead, 'repository' | 'remoteMoved' | 'unconfirmed'> {
+  ): Omit<LandingRead, 'repository' | 'remoteMoved' | 'unconfirmed' | 'organization' | 'logWaits'> {
     const rows = this.store.db
       .prepare(
         `SELECT body FROM landings WHERE project_id=?${taskId ? ' AND task_id=?' : ''} ORDER BY started_at DESC,id DESC LIMIT ${MAX_LANDINGS_READ}`,

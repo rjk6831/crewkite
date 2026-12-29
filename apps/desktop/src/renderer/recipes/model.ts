@@ -3,6 +3,8 @@ import {
   type ChatCrewRole,
   type ChatFamily,
   crewBuildersProblem,
+  type GitHubRepository,
+  GitHubRepositorySchema,
   MAX_PLAN_SLICES,
   MeteredFamilySchema,
   type PlanRecipe,
@@ -16,6 +18,8 @@ import {
   planRecipeSchemaFor,
   planScheduleLine,
   planScheduleMissedLine,
+  planWorkLine,
+  repositoryName,
 } from '@crewkite/contracts';
 import { familyName } from '../family-name.ts';
 import {
@@ -69,20 +73,20 @@ export const shapeWords: Record<PlanRecipe['shape'], string> = {
 /** The choices the controller lets a recipe use, from its recipe list read. */
 export type Available = PlanRecipesRead['available'];
 /**
- * What the page assumes before the list read answers, or when it fails: nothing that can be
- * switched off is offered until the controller says it is on.
+ * What the page assumes before the list read answers, or when it fails: a choice that can be
+ * switched off is not offered until the controller says it is on.
  */
-export const NONE_AVAILABLE: Available = { checklistWork: false, reportRuns: false };
+export const NONE_AVAILABLE: Available = { reportRuns: false };
 
 /**
- * The one line under Run type and under Work while the controller has that choice switched off,
- * or null while it is on. A draft that holds the switched-off choice gets the controller's own
- * refusal, which names the way out. `run` says why Run is off for a saved report recipe.
+ * The one line under Run type while the controller has report runs switched off, or null while
+ * they are on. A report draft gets the controller's own refusal, which names the way out. `run`
+ * says why Run is off for a saved report recipe.
  */
 export function offLines(
   recipe: PlanRecipe,
   available: Available,
-): { shape: string | null; work: string | null; run: string | null } {
+): { shape: string | null; run: string | null } {
   return {
     run:
       recipe.shape === 'report' && !available.reportRuns
@@ -93,11 +97,6 @@ export function offLines(
       : recipe.shape === 'report'
         ? 'Report only runs are not available in this version. Set Run type to Changes files.'
         : 'Report only runs are not available in this version.',
-    work: available.checklistWork
-      ? null
-      : recipe.work?.kind === 'checklist'
-        ? 'Checklist work is not available in this version. Give the loop a fixed request.'
-        : 'Checklist work is not available in this version.',
   };
 }
 
@@ -431,11 +430,7 @@ export function recipeFields(
     add(
       'work',
       'Work',
-      recipe.work.kind === 'long-run'
-        ? `Long run: ${recipe.work.features.map((feature) => feature.id).join(', ')}`
-        : recipe.work.kind === 'request'
-          ? recipe.work.text
-          : `Checklist ${recipe.work.path}`,
+      recipe.work.kind === 'request' ? recipe.work.text : planWorkLine(recipe.work),
       stable(recipe.work),
     );
   if (recipe.budget) {
@@ -689,6 +684,23 @@ export function projectPath(path: string): boolean {
   );
 }
 
+/**
+ * A repository as the form shows it and reads it back. While the text names none, it stands in
+ * `name` alone, so what the person typed so far stays and the draft reads as incomplete.
+ */
+export const repositoryText = (repository: GitHubRepository) =>
+  repository.owner ? repositoryName(repository) : repository.name;
+export function repositoryOf(text: string): GitHubRepository {
+  const parts = text
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .split('/');
+  const [host, owner, name] = parts.length === 2 ? ['github.com', ...parts] : parts;
+  return parts.length <= 3 && host && owner && name
+    ? { host, owner, name }
+    : { host: 'github.com', owner: '', name: text };
+}
+
 const oneLine = (value: string) => value.isWellFormed() && !/[\p{Cc}\u2028\u2029]/u.test(value);
 // Tabs and line breaks are the only control characters text over several lines may hold.
 const prose = (value: string) => value.isWellFormed() && !/[^\P{Cc}\n\r\t]/u.test(value);
@@ -776,8 +788,13 @@ export function recipeProblems(
     )
       add('work', 'Give each feature a unique ID, a request and at least one declared check.');
   } else if (recipe.shape === 'report') add('work', 'A report run takes a fixed request.');
-  else if (off.work) add('work', off.work);
-  else if (!recipe.work.path) add('work', 'A loop needs its work.');
+  else if (recipe.work.kind === 'issues') {
+    const { repository, label } = recipe.work;
+    if (!GitHubRepositorySchema.safeParse(repository).success)
+      add('work', 'Name the repository as owner/name.');
+    else if (!label) add('work', 'Name the label.');
+    else if (!oneLine(label)) add('work', 'A label is one line.');
+  } else if (!recipe.work.path) add('work', 'A loop needs its work.');
   else if (!projectPath(recipe.work.path)) add('work', 'A path inside the project.');
   if (!recipe.budget) {
     add('budget', 'A loop needs a budget.');
@@ -830,7 +847,7 @@ export function blankRecipe(catalog: ChatCatalogRead | null): PlanRecipe {
 }
 
 /**
- * The draft with stray spaces gone from its name and each command. A stage of the graph names its
+ * The draft with stray spaces gone from its name, its label and each command. A stage of the graph names its
  * checks by command, so its entries lose the same spaces and still match their checks. Rows left
  * empty stay, so the problems name the rows the form shows.
  */
@@ -841,6 +858,7 @@ export function tidy(draft: PlanRecipe): PlanRecipe {
   if (next.work?.kind === 'long-run')
     for (const feature of next.work.features)
       feature.checks = feature.checks.map((command) => command.trim());
+  if (next.work?.kind === 'issues') next.work.label = next.work.label.trim();
   const stages = next.graph?.checks;
   if (stages)
     for (const stage of STAGES) {
@@ -853,8 +871,8 @@ export function tidy(draft: PlanRecipe): PlanRecipe {
 /**
  * A form draft as it saves: tidied, with check rows left empty dropped from the checks and from
  * each stage, and with the parts of the graph that set nothing gone. It takes schema 1 unless it
- * holds a graph or names a builder, so a recipe that uses neither keeps its file and its hash. A
- * recipe that was never saved takes its name as its crew's name.
+ * uses something schema 2 added, so any other recipe keeps its file and its hash. A recipe that was
+ * never saved takes its name as its crew's name.
  */
 export function prepare(draft: PlanRecipe, fresh: boolean): PlanRecipe {
   const next = tidy(draft);

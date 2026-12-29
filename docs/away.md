@@ -62,6 +62,17 @@ The Away page names the reason before I leave, and the threads when their files 
 
 While I am away, OpenAI can use only the part of a project's `.codex` settings that stays in the sandbox. I can review the files on the Away page before I leave. An answer for one thread stays with that thread. An answer for the project covers the same files on the same sign-in, even in a new thread, until the time shown. Without a saved answer, the thread goes on without those settings. [A project's own OpenAI settings](providers.md#a-projects-own-openai-settings)
 
+## Work for the night
+
+A thread stops when its request is done. For a night of separate jobs I give a recipe a loop and say where its work comes from. Each run is a thread with its own copy, and the loop's budget and run limit hold as they do by day.
+
+- A checklist file. The loop does the first open item of the committed file, one per run. Whoever can change that file on my branch gives the loop its work. [Proposed ADR 0098](adr/0098-a-loop-works-through-a-list-i-committed.md)
+- GitHub issues with a label. I name the repository and the label, and each run takes the oldest issue that counts. The label has to come from a person who can write to the repository. When somebody edits the issue afterwards, it waits until it is labelled again. I read an issue to the end before I label it, folded sections too, because its text becomes the request. [Proposed ADR 0099](adr/0099-a-label-makes-an-issue-work.md)
+
+Reading issues needs `gh` with a sign-in that can see who may write to the repository. The loop shows why a start was passed over, such as an issue that changed after its label.
+
+What a run makes waits for me, or lands by the rules in [Landing](landing.md#at-night). There a night pass has to name the loop. Where changes merge on their own, each run starts from the newest commit of the base, so the second item of a list sees what the first one merged. My own checkout stays where it is. [Proposed ADR 0104](adr/0104-a-loop-starts-from-the-newest-main.md) says when a run starts from my commit all the same.
+
 ## The sandbox
 
 A program in the sandbox sees the thread's copy, a home and a temporary folder of its own, and the tools on my search path. My home folder, CrewKite's own folder and other drives are hidden. It can write in those working folders. The site list starts empty. The [limits](#what-it-cannot-do) include files in `/tmp` and local servers on macOS.

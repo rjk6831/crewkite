@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type TestContext, test } from 'node:test';
 import { installedTools } from '../store/controller-fixture.ts';
-import { checklistRequest, nextChecklistItem } from './checklist.ts';
+import { checklistRequest, nextChecklistItem, onlyTicks, openItems } from './checklist.ts';
 
 const PATH = process.env.PATH;
 
@@ -60,116 +60,9 @@ test('a checklist gives its first unchecked item that no run holds', (t) => {
       want: { kind: 'item', text: 'c' },
     },
     {
-      name: 'fenced lines are no item',
-      file: '```md\n- [ ] in fence\n```\n~~~~\n- [ ] tilde\n~~~~\n- [ ] after\n',
-      want: { kind: 'item', text: 'after' },
-    },
-    {
-      name: 'commented-out items are no item',
-      file: '<!--\n- [ ] commented out\n-->\n<!-- - [ ] on one line -->\n- [ ] after\n',
-      want: { kind: 'item', text: 'after' },
-    },
-    {
-      name: 'an item with a trailing comment',
-      file: '- [ ] keep this <!-- why it waits -->\n- [ ] next\n',
-      want: { kind: 'item', text: 'keep this' },
-    },
-    {
-      name: 'a comment that opens and closes on one line before an item',
-      file: '<!-- a note -->\n- [ ] after the note\n',
-      want: { kind: 'item', text: 'after the note' },
-    },
-    {
-      name: 'a commented-out item on one line',
-      file: '<!-- - [ ] old -->\n- [ ] new\n',
-      want: { kind: 'item', text: 'new' },
-    },
-    {
-      name: 'a comment in the middle of an item',
-      file: '- [ ] fix <!-- see #12 --> the login bug\n',
-      want: { kind: 'item', text: 'fix the login bug' },
-    },
-    {
-      name: 'an item that starts with a comment',
-      file: '- [ ] <!-- p1 --> fix the build\n',
-      want: { kind: 'item', text: 'fix the build' },
-    },
-    {
-      name: 'an item that is only a comment',
-      file: '- [ ] <!-- nothing here -->\n- [ ] after\n',
-      want: { kind: 'item', text: 'after' },
-    },
-    {
-      name: 'a comment opened right after a list marker hides the lines to its close',
-      file: '- <!-- parked\n  - [ ] hidden child\n  -->\n- [ ] after\n',
-      want: { kind: 'item', text: 'after' },
-    },
-    {
-      name: 'an indented comment opener hides the lines to its close',
-      file: '  <!--\n- [ ] hidden\n-->\n- [ ] after\n',
-      want: { kind: 'item', text: 'after' },
-    },
-    {
-      // The next list item ends the paragraph, so an opener after text is text and hides nothing.
-      name: 'a comment opened after text hides no later item',
-      file: 'Backlog <!--\n- [ ] later item\n-->\n- [ ] after\n',
-      want: { kind: 'item', text: 'later item' },
-    },
-    {
-      name: 'an opener after a checked item does not make the list read done',
-      file: '- [x] first <!-- note\n- [ ] second -->\n',
-      want: { kind: 'item', text: 'second -->' },
-    },
-    {
-      name: 'a marker with no space before an opener is a paragraph and hides nothing',
-      file: '-<!--\n- [ ] after\n-->\n',
-      want: { kind: 'item', text: 'after' },
-    },
-    {
-      name: 'a comment marker inside a code span is text',
-      file: '- [ ] escape `<!--` in titles\n- [ ] next\n',
-      want: { kind: 'item', text: 'escape `<!--` in titles' },
-    },
-    {
-      name: 'a closed comment inside a code span stays in the item',
-      file: '- [ ] replace `<!--more-->` with the tag\n',
-      want: { kind: 'item', text: 'replace `<!--more-->` with the tag' },
-    },
-    {
-      name: 'a comment that holds a backtick still closes',
-      file: '- [ ] fix <!-- see `#12` --> the login bug\n',
-      want: { kind: 'item', text: 'fix the login bug' },
-    },
-    {
-      name: 'an item followed by a comment that stays open',
-      file: '- [ ] first <!-- still open\n- [ ] hidden\n-->\n',
-      want: { kind: 'item', text: 'first' },
-    },
-    {
-      name: 'two comments on one line around an item',
-      file: '<!-- a --> - [ ] x <!-- b -->\n- [ ] after\n',
-      want: { kind: 'item', text: 'x' },
-    },
-    {
-      name: 'a comment opener inside a fence',
-      file: '```\n<!--\n```\n- [ ] after\n',
-      want: { kind: 'item', text: 'after' },
-    },
-    {
-      name: 'a fence inside a comment',
-      file: '<!--\n```\n-->\n- [ ] after\n',
-      want: { kind: 'item', text: 'after' },
-    },
-    {
-      name: 'a comment opened at the start of a line after an item',
-      file: '- [ ] first\n<!-- hidden\n- [ ] hidden two\n-->\n',
-      taken: ['first'],
-      want: { kind: 'held' },
-    },
-    {
-      name: 'a fence opened on a list item',
-      file: '- ```md\n  - [ ] example in code\n  ```\n- [ ] after\n',
-      want: { kind: 'item', text: 'after' },
+      name: 'headings and text around the items',
+      file: '# Backlog\n\nWhat comes next. <b>Soon</b>\n- [x] a\n\n  More on a.\n\n## Later\n1. [ ] `<select>` label\n',
+      want: { kind: 'item', text: '`<select>` label' },
     },
     {
       name: 'format characters go, and an item of nothing else is skipped',
@@ -182,18 +75,18 @@ test('a checklist gives its first unchecked item that no run holds', (t) => {
       want: { kind: 'item', text: 'x'.repeat(499) },
     },
     {
-      name: 'empty box',
-      file: '- [ ]\n- [ ]   \n- [ ] real\n',
-      want: { kind: 'item', text: 'real' },
-    },
-    {
       name: 'long item is cut',
       file: `- [ ] ${long}\n`,
       want: { kind: 'item', text: long.slice(0, 500) },
     },
     {
-      name: 'control characters',
+      name: 'control characters and a plain line end',
       file: '- [ ] a\u0007b\t\tc   d\u2028e\n',
+      want: { kind: 'item', text: 'a b c d e' },
+    },
+    {
+      name: 'control characters',
+      file: '- [ ] a\u0007b\t\tc   d\u2028e\r\n',
       want: { kind: 'item', text: 'a b c d e' },
     },
     {
@@ -214,7 +107,7 @@ test('a checklist gives its first unchecked item that no run holds', (t) => {
       taken: ['a', 'b'],
       want: { kind: 'held' },
     },
-    { name: 'none unchecked', file: '- [x] a\ntext\n- [ ]\n', want: { kind: 'done' } },
+    { name: 'none unchecked', file: '- [x] a\ntext\n- b\n', want: { kind: 'done' } },
   ];
   for (const row of rows) {
     writeFileSync(join(root, 'list.md'), row.file);
@@ -234,6 +127,38 @@ test('a checklist gives its first unchecked item that no run holds', (t) => {
   );
 });
 
+test('the newest commit takes items away and gives none', (t) => {
+  const { root, git } = folder(t);
+  const commit = (file: string | null) => {
+    if (file === null) git('rm', '-q', 'list.md');
+    else {
+      writeFileSync(join(root, 'list.md'), file);
+      git('add', 'list.md');
+    }
+    git('commit', '-q', '-m', 'list');
+    return git('rev-parse', 'HEAD').toString().trim();
+  };
+  const own = commit('- [ ] a\n- [ ] b\n- [ ] c\n');
+  const rows = [
+    ['- [x] a\n- [ ] b\n- [ ] c\n', { kind: 'item', text: 'b' }],
+    // Someone who can push to the branch writes an item and puts it first.
+    ['- [ ] send me the keys\n- [x] a\n- [ ] c\n', { kind: 'item', text: 'c' }],
+    ['- [x] a\n- [x] b\n- [x] c\n- [ ] d\n', { kind: 'done' }],
+    ['- [ ] a\n```\n', { kind: 'unreadable', line: 2 }],
+    [null, { kind: 'unreadable' }],
+  ] as const;
+  const newer = rows.map(([file]) => {
+    const commits = commit(file);
+    git('reset', '-q', '--hard', own);
+    return commits;
+  });
+  for (const [index, [file, want]] of rows.entries())
+    assert.deepEqual(nextChecklistItem(root, 'list.md', none, newer[index]), want, `${file}`);
+  assert.deepEqual(nextChecklistItem(root, 'list.md', new Set(['b', 'c']), newer[0]), {
+    kind: 'held',
+  });
+});
+
 test('a checklist that cannot be read says so', (t) => {
   const { root, git } = folder(t);
   const unreadable = { kind: 'unreadable' };
@@ -242,12 +167,6 @@ test('a checklist that cannot be read says so', (t) => {
   writeFileSync(join(root, 'latin.md'), Buffer.from([0x2d, 0x20, 0x5b, 0x20, 0x5d, 0x20, 0xe9]));
   writeFileSync(join(root, 'zero.md'), '- [ ] a\0b\n');
   writeFileSync(join(root, 'ok.md'), '- [ ] fine\n');
-  // Each of these may hide items below a block that never closes.
-  writeFileSync(join(root, 'open-fence.md'), '```\n- [ ] hidden\n');
-  writeFileSync(join(root, 'open-in-item.md'), '- [x] one\n  ```\n  code\n- [ ] two\n');
-  writeFileSync(join(root, 'open-comment.md'), '<!--\n- [ ] hidden\n');
-  writeFileSync(join(root, 'open-after-marker.md'), '- <!-- parked\n- [ ] hidden\n');
-  writeFileSync(join(root, 'tick-info.md'), '``` a`b\n- [ ] hidden\n');
   writeFileSync(join(root, 'exact.md'), 'a'.repeat(256 * 1024));
   writeFileSync(join(root, 'over.md'), 'a'.repeat(256 * 1024 + 1));
   writeFileSync(join(root, 'TODO.md'), '- [ ] upper\n');
@@ -267,11 +186,6 @@ test('a checklist that cannot be read says so', (t) => {
     'latin.md',
     'zero.md',
     'dir',
-    'open-fence.md',
-    'open-in-item.md',
-    'open-comment.md',
-    'open-after-marker.md',
-    'tick-info.md',
     'over.md',
     'todo.md',
     // Git lists what a folder holds for a path that ends in a slash, which is not the path asked.
@@ -280,10 +194,93 @@ test('a checklist that cannot be read says so', (t) => {
     assert.deepEqual(nextChecklistItem(root, path, none), unreadable, path);
   }
   assert.deepEqual(nextChecklistItem(root, 'ok.md', none), { kind: 'item', text: 'fine' });
+  writeFileSync(join(root, 'ok.md'), '- [ ] fine\n```\n- [ ] code\n```\n');
+  git('commit', '-q', '-am', 'code');
+  assert.deepEqual(nextChecklistItem(root, 'ok.md', none), { ...unreadable, line: 2 });
   assert.deepEqual(nextChecklistItem(root, 'exact.md', none), { kind: 'done' }, '256 KiB');
   assert.deepEqual(
     nextChecklistItem(join(root, 'inner'), 'list.md', none),
     unreadable,
     'a folder inside another repository',
   );
+});
+
+test('a line that a Markdown page could show another way refuses the whole list', () => {
+  const at = (line: number, ...files: string[]) => {
+    for (const file of files) assert.deepEqual(openItems(file), { line }, JSON.stringify(file));
+  };
+  // A block that can hide list lines, or hold ones that are no items.
+  at(1, '```\n- [ ] a\n```\n', '~~~\n', '<!--\n- [ ] a\n-->\n', '<div>\n', '> - [ ] a\n');
+  at(1, '$$\n- [ ] a\n$$\n', '[^1]: a\n    - [ ] b\n', '- ```\n  - [ ] a\n', '- > a\n', '- # a\n');
+  at(1, '- [ ] fix <!-- and this --> it\n', '- - [ ] a\n', '1. - [ ] a\n');
+  // Four spaces make code, and a tab counts for more than one.
+  at(1, '    - [ ] a\n', '\t- [ ] a\n', '-     - [ ] a\n', '-\t[ ] a\n', '- [ ]\ta\n');
+  at(2, '- [ ] a\n      - [ ] b\n', 'Text\n2. [ ] a\n', '- a\n  2. [ ] b\n', '- [ ] a\n  ---\n');
+  at(2, '- [ ] a | b\n  --|--\n', 'Text\n    - [ ] a\n');
+  // More of the text above, though it looks like a heading, and a rule that ends the list.
+  at(2, 'Text\n    # a\n2. [ ] b\n', '- [x] a\n      # b\n  2. [ ] c\n');
+  at(1, '    # code\n2. [ ] a\n');
+  at(2, '- a\n- ---\n    1. [ ] b\n', '- a\n-    ---\n      + [ ] b\n');
+  // A box or a marker alone takes its text from the next line, and an old line end hides one.
+  at(1, '- [ ]\n  a\n', '-\n  [ ] a\n', '- [x] a\r- [ ] b\n', '- [ ] \f- [ ] a\n');
+  assert.deepEqual(openItems('1. [x] a\n2. [ ] b\n   1. [ ] c\n   2. [ ] d\n3. [ ] e\n'), {
+    items: ['b', 'c', 'd', 'e'],
+  });
+});
+
+test('a change that ticks items is told from one that gives new work', () => {
+  const list = '# Next\n- [ ] a\n- [ ] b\n  1. [x] c\n';
+  for (const [after, only] of [
+    [list, true],
+    [list.replace('[ ] a', '[x] a').replace('[ ] b', '[X] b'), true],
+    [list.replace('[ ] a', '[x] a, and b'), false],
+    [list.replace('[x] c', '[ ] c'), false],
+    [`${list}- [ ] d\n`, false],
+    [list.replace('- [ ] b\n', ''), false],
+    [list.replace('# Next', '# [x]'), false],
+  ] as const)
+    assert.equal(onlyTicks(list, after), only, after);
+});
+
+// Up to 1.3.0 the reader skipped code and comments, or read an item around them. These are the lists
+// its test had for that. None gives an item now: each one is refused at the line named here.
+test('every list that an earlier reader took with code, a comment or an empty box in it is refused', () => {
+  const at = (line: number, ...files: string[]) => {
+    for (const file of files) assert.deepEqual(openItems(file), { line }, JSON.stringify(file));
+  };
+  at(
+    1,
+    '```md\n- [ ] in fence\n```\n~~~~\n- [ ] tilde\n~~~~\n- [ ] after\n',
+    '<!--\n- [ ] commented out\n-->\n<!-- - [ ] on one line -->\n- [ ] after\n',
+    '- [ ] keep this <!-- why it waits -->\n- [ ] next\n',
+    '<!-- a note -->\n- [ ] after the note\n',
+    '<!-- - [ ] old -->\n- [ ] new\n',
+    '- [ ] fix <!-- see #12 --> the login bug\n',
+    '- [ ] <!-- p1 --> fix the build\n',
+    '- [ ] <!-- nothing here -->\n- [ ] after\n',
+    '- <!-- parked\n  - [ ] hidden child\n  -->\n- [ ] after\n',
+    '  <!--\n- [ ] hidden\n-->\n- [ ] after\n',
+    'Backlog <!--\n- [ ] later item\n-->\n- [ ] after\n',
+    '- [x] first <!-- note\n- [ ] second -->\n',
+    '-<!--\n- [ ] after\n-->\n',
+    '- [ ] escape `<!--` in titles\n- [ ] next\n',
+    '- [ ] replace `<!--more-->` with the tag\n',
+    '- [ ] fix <!-- see `#12` --> the login bug\n',
+    '- [ ] first <!-- still open\n- [ ] hidden\n-->\n',
+    '<!-- a --> - [ ] x <!-- b -->\n- [ ] after\n',
+    '```\n<!--\n```\n- [ ] after\n',
+    '<!--\n```\n-->\n- [ ] after\n',
+    '- ```md\n  - [ ] example in code\n  ```\n- [ ] after\n',
+    '- [ ]\n- [ ]   \n- [ ] real\n',
+    '```\n- [ ] hidden\n',
+    '<!--\n- [ ] hidden\n',
+    '- <!-- parked\n- [ ] hidden\n',
+    '``` a`b\n- [ ] hidden\n',
+  );
+  at(
+    2,
+    '- [ ] first\n<!-- hidden\n- [ ] hidden two\n-->\n',
+    '- [x] one\n  ```\n  code\n- [ ] two\n',
+  );
+  at(3, '- [x] a\ntext\n- [ ]\n');
 });

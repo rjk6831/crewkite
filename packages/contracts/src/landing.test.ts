@@ -18,6 +18,7 @@ const merge: LandingPolicy = {
   hold: ['src/billing'],
   checks: ['pnpm verify'],
   sites: ['registry.npmjs.org'],
+  limits: { ...DEFAULT_LANDING_POLICY.limits, spotCheck: 10 },
 };
 const limits = (patch: Partial<LandingPolicy['limits']>) => ({
   limits: { ...merge.limits, ...patch },
@@ -89,6 +90,8 @@ test('every edit that lets more through counts as looser', () => {
     limits({ files: 41 }),
     limits({ lines: 1001 }),
     limits({ usageLeft: 10 }),
+    limits({ spotCheck: 0 }),
+    limits({ spotCheck: 11 }),
   ] as Partial<LandingPolicy>[])
     assert.equal(landingLoosens(merge, { ...merge, ...patch }), true, JSON.stringify(patch));
   assert.equal(landingLoosens(DEFAULT_LANDING_POLICY, { ...merge, level: 'branch' }), true);
@@ -110,6 +113,8 @@ test('an edit that lets less through, or nothing, does not', () => {
     { hold: ['src/billing', 'src/auth'] },
     { checks: ['pnpm verify', 'pnpm lint'] },
     limits({ repairs: 0, minutes: 5, perDay: 1, files: 1, lines: 1, usageLeft: 90 }),
+    limits({ spotCheck: 1 }),
+    limits({ spotCheck: 9 }),
   ] as Partial<LandingPolicy>[])
     assert.equal(landingLoosens(merge, { ...merge, ...patch }), false, JSON.stringify(patch));
 });

@@ -19,11 +19,12 @@ import {
   planScheduleLine,
 } from '@crewkite/contracts';
 import { ZodError } from 'zod';
+import type { IssueOffer, IssuesWork } from '../github/issues.ts';
 import { defaultSchedule, type Schedule } from '../host/worker.ts';
 import type { WebhookNotice } from '../notices/webhook.ts';
 import type { Store } from '../store/index.ts';
 import { type ChecklistItem, checklistRequest, nextChecklistItem } from './checklist.ts';
-import type { RecipeRuns } from './run.ts';
+import type { RecipeRuns, RunInput } from './run.ts';
 import { type RecipeApproval, RecipeRefused, type Recipes, recipeFileRefusal } from './service.ts';
 import {
   allowanceOf,
@@ -268,6 +269,13 @@ export type SchedulerDeps = {
    * nothing at launch.
    */
   launchRead: (family: ChatFamily) => Promise<unknown> | undefined;
+  /** The next GitHub issue that is work and that no run took, read from GitHub now. */
+  issues: (
+    work: IssuesWork,
+    taken: (number: number, labeledAt: string) => boolean,
+  ) => Promise<IssueOffer>;
+  /** The newest commit a run can start from, fetched now, or null for the project's own. */
+  startsFrom: (projectId: string) => Promise<string | null>;
   /** True while at least one client, the desktop or a CLI session, is attached. */
   attached: () => boolean;
   schedule?: Schedule;
@@ -286,11 +294,29 @@ type Facts = {
   root: string | undefined;
   now: string;
   tally: Tally;
-  input: Omit<PreconditionInput, 'checklist'>;
+  input: Omit<PreconditionInput, 'checklist' | 'issues'>;
 };
 
 /** The schedule a start or a move left behind, and the one it replaced. */
 type Change = { before: PlanScheduleRecord; after: PlanScheduleRecord; name: string };
+
+/** What a start asks of its run, or null when the work read before it offers nothing. */
+function workOrder(
+  work: PlanRecipe['work'],
+  item: ChecklistItem | null,
+  offer: IssueOffer | { kind: 'taken' } | null,
+): Pick<RunInput, 'request' | 'item' | 'title' | 'issue'> | null {
+  if (work?.kind === 'request') return { request: work.text, item: null };
+  // The run picks its own feature.
+  if (work?.kind === 'long-run') return { request: '', item: null };
+  if (work?.kind === 'checklist' && item?.kind === 'item')
+    return { request: checklistRequest(work.path, item.text), item: item.text, title: item.text };
+  if (work?.kind !== 'issues' || offer?.kind !== 'issue') return null;
+  const { request, title, issue } = offer;
+  // One line of 500 characters at most, and a cut leaves no half of a pair.
+  const named = `#${issue.number} ${title}`.slice(0, 500).toWellFormed();
+  return { request, item: named, title, issue };
+}
 
 /** Owns every schedule's timer. Only `fire` starts a run, and only from a start time. */
 export class Scheduler {
@@ -564,9 +590,20 @@ export class Scheduler {
         if (!facts || !this.deps.attached()) return;
         item = this.item(facts);
       }
-      if (!this.checks(facts, item)) await this.readUsage(metered(facts.recipe));
+      const { projectId } = facts.schedule;
+      const base = this.checks(facts, item) ? null : await this.deps.startsFrom(projectId);
       if (this.closed) return;
-      const read = { versionHash: facts.schedule.versionHash, item };
+      if (base) item = this.item(facts, base);
+      const work = facts.recipe.work;
+      // GitHub is asked for the next issue only once nothing before it decides the start.
+      const offer =
+        work?.kind === 'issues' && !this.checks(facts, item)
+          ? await this.offer(projectId, work)
+          : null;
+      if (this.closed) return;
+      if (!this.checks(facts, item, offer)) await this.readUsage(metered(facts.recipe));
+      if (this.closed) return;
+      const read = { versionHash: facts.schedule.versionHash, item, offer, base };
       const effects: Effects = [];
       const change = this.deps.store.transaction(() => this.decide(recipeId, due, read, effects));
       for (const effect of effects) effect();
@@ -577,12 +614,20 @@ export class Scheduler {
     }
   }
 
+  /** The issue a start would take, as GitHub has it now, past those a run of the project took. */
+  private offer(projectId: string, work: IssuesWork): Promise<IssueOffer> {
+    const { repository } = work;
+    return this.deps.issues(work, (number, labeledAt) =>
+      this.deps.store.issueTaken(projectId, { repository, number, labeledAt }),
+    );
+  }
+
   /** The checklist item a start would take, for a checklist recipe. */
-  private item(facts: Facts): ChecklistItem | null {
+  private item(facts: Facts, base: string | null = null): ChecklistItem | null {
     const work = facts.recipe.work;
     if (work?.kind !== 'checklist') return null;
     return facts.root
-      ? nextChecklistItem(facts.root, work.path, new Set(facts.tally.items))
+      ? nextChecklistItem(facts.root, work.path, new Set(facts.tally.items), base)
       : { kind: 'unreadable' };
   }
 
@@ -628,11 +673,19 @@ export class Scheduler {
   }
 
   /** The checks before the usage reads, or null when the start goes on to them. */
-  private checks(facts: Facts, item: ChecklistItem | null): Precondition | null {
+  private checks(
+    facts: Facts,
+    item: ChecklistItem | null,
+    offer: IssueOffer | { kind: 'taken' } | null = null,
+  ): Precondition | null {
     const work = facts.recipe.work;
     return precondition({
       ...facts.input,
-      checklist: work?.kind === 'checklist' && item ? { path: work.path, next: item.kind } : null,
+      checklist:
+        work?.kind === 'checklist' && item
+          ? { ...(item.kind === 'unreadable' ? item : {}), path: work.path, next: item.kind }
+          : null,
+      issues: work?.kind === 'issues' ? { work, offer } : null,
     });
   }
 
@@ -644,7 +697,12 @@ export class Scheduler {
   private decide(
     recipeId: string,
     due: string,
-    read: { versionHash: string; item: ChecklistItem | null },
+    read: {
+      versionHash: string;
+      item: ChecklistItem | null;
+      offer: IssueOffer | null;
+      base: string | null;
+    },
     effects: Effects,
   ): Change | null {
     const facts = this.facts(recipeId, due);
@@ -677,8 +735,13 @@ export class Scheduler {
         read.item?.kind === 'item' && tally.items.includes(read.item.text)
           ? { kind: 'held' }
           : read.item;
+      const offer =
+        read.offer?.kind === 'issue' &&
+        this.deps.store.issueTaken(schedule.projectId, read.offer.issue)
+          ? ({ kind: 'taken' } as const)
+          : read.offer;
       const answer: Precondition | StartAnswer =
-        this.checks(facts, item) ??
+        this.checks(facts, item, offer) ??
         decideStart({
           ...facts.input.table,
           at: now,
@@ -689,24 +752,15 @@ export class Scheduler {
           ),
         });
       if (answer.action === 'none') return null;
-      const work = recipe.work;
-      const text = item?.kind === 'item' ? item.text : null;
-      const request =
-        work?.kind === 'request'
-          ? work.text
-          : work?.kind === 'long-run'
-            ? ''
-            : work?.kind === 'checklist' && text
-              ? checklistRequest(work.path, text)
-              : null;
-      if (answer.action === 'start' && request !== null)
+      const order = workOrder(recipe.work, item, offer);
+      if (answer.action === 'start' && order)
         try {
           const run = this.deps.runs.startRun(
             {
+              ...order,
+              base: read.base,
               record: facts.record,
-              request,
               origin: 'schedule',
-              item: text,
               approved: schedule.approved,
             },
             effects,
@@ -743,7 +797,9 @@ export class Scheduler {
     failure: RecipeRefused,
     recipe: PlanRecipe,
     now: string,
-  ): { action: 'pause' | 'skip'; note: PlanScheduleNote } {
+  ): { action: 'pause' | 'skip'; note: PlanScheduleNote | null } {
+    // The change before it merges without a person, so the next start finds it there.
+    if (failure.reason === 'feature-landing') return { action: 'skip', note: null };
     const file = {
       'recipe-file-changed': 'recipe-changed',
       'recipe-file-missing': 'recipe-missing',

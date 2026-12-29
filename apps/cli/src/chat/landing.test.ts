@@ -111,8 +111,10 @@ test('a hook is set by its path and taken away with none', {
   const { run, project, read } = await open(t);
   const set = await run(
     ...['landing', 'set', project, '--level', 'pull-request', '--push-hook', process.execPath],
+    ...['--spot-check', '10'],
   );
   assert.equal(set.code, 0, set.err);
+  assert.match(set.out, /^Spot check\s+one change in 10$/m);
   assert.match(set.out, /^Before a push\s+\/.*node$/m);
   assert.match((await read()).policy.hooks.push?.sha256 ?? '', /^[a-f0-9]{64}$/);
   assert.equal((await run('landing', 'set', project, '--push-hook', 'none')).code, 0);
@@ -177,6 +179,7 @@ test('the list and the log say where a landing went and why it stopped', () => {
     files: null,
     behind: null,
     scan: null,
+    picked: false,
   };
   const read: LandingRead = {
     projectId: landing.projectId,
@@ -184,6 +187,17 @@ test('the list and the log say where a landing went and why it stopped', () => {
     updatedAt: landing.startedAt,
     paused: { scope: landing.projectId, at: landing.updatedAt, by: 'landing', reason: 'x broke.' },
     remoteMoved: 'origin names someone/else now.',
+    organization: {
+      rules: {
+        version: 1,
+        organization: 'Acme Security',
+        landing: { limits: { perDay: 3 }, tests: 'hold' },
+        log: { url: 'https://logs.acme.example/in?key=abc', required: false },
+      },
+      digest: 'b'.repeat(64),
+      problem: null,
+    },
+    logWaits: '2 lines of the record did not reach logs.acme.example yet.',
     repository: { host: 'github.com', owner: 'someone', name: 'else' },
     unconfirmed: 'Nothing lands here until you save these rules in the CrewKite window.',
     landings: [
@@ -204,6 +218,16 @@ test('the list and the log say where a landing went and why it stopped', () => {
   assert.match(
     text,
     /^origin names someone\/else now\.\nNothing lands here until you save these rules in the CrewKite window\.\nPaused in this project after a problem\. x broke\.\n/,
+  );
+  assert.match(
+    text,
+    /\nAcme Security sets rules on this computer\. Yours can be tighter and never looser\.\nChanged tests\s+wait for you\nMerges a day\s+3 at most\nThe record goes to\s+logs\.acme\.example\n2 lines of the record did not reach/,
+  );
+  const problem = 'The rules of your organization do not check out.';
+  assert.ok(
+    landingText({ ...read, organization: { rules: null, digest: null, problem } }).includes(
+      `\n${problem}\n`,
+    ),
   );
   assert.match(text, /^Base\s+main on origin \(crew-kite\/demo-shop\)$/m);
   assert.match(text, /Held for you\s+Sum the order\s+.*verify\.mjs: This file changes/);

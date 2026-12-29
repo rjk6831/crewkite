@@ -25,6 +25,7 @@ export type EntryIcon =
   | 'connect'
   | 'recipes'
   | 'away'
+  | 'line'
   | 'captain';
 
 export type PaletteEntry = {
@@ -47,6 +48,7 @@ export type PaletteApp = {
   openSettingsSection(id: string): void;
   openRecipes(): void;
   openAway(): void;
+  openLine(): void;
   /** Null while Captain is off. */
   openCaptain: (() => void) | null;
   about(): void;
@@ -245,6 +247,14 @@ export function paletteEntries(
       keywords: 'away night overnight unattended sleep awake morning summary',
       icon: 'away',
       run: app.openAway,
+    },
+    {
+      id: 'open-line',
+      label: 'Open the assembly line',
+      hint: 'Every change on its way out, its station and what the line did.',
+      keywords: 'landing board stations queue merge deploy numbers metrics changes',
+      icon: 'line',
+      run: app.openLine,
     },
     slash('settings'),
     ...settings,

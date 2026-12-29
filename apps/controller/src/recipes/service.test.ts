@@ -350,6 +350,18 @@ test('a check resolves from the committed HEAD, and a save refuses when a check 
     refused(() => save(path, next, 1, { recipeId, seen })),
     'recipe-checks-moved',
   );
+  // Taking work from a checklist still requires review of the current check.
+  assert.equal(
+    refused(() =>
+      save(
+        path,
+        { ...scheduled(['pnpm run test']), work: { kind: 'checklist', path: 'TODO.md' } },
+        1,
+        { recipeId, seen },
+      ),
+    ),
+    'recipe-checks-moved',
+  );
   assert.equal(
     refused(() => save(path, next, 1, { recipeId })),
     'recipe-checks-unseen',
@@ -372,18 +384,6 @@ test('a check resolves from the committed HEAD, and a save refuses when a check 
       ),
     ),
     'schedule-time-passed',
-  );
-  // Checklist work is off in the app: a loop that names a checklist is refused at the save.
-  assert.equal(
-    refused(() =>
-      save(
-        path,
-        { ...scheduled(['pnpm run test']), work: { kind: 'checklist', path: 'TODO.md' } },
-        1,
-        { recipeId, seen },
-      ),
-    ),
-    'recipe-work-unavailable',
   );
   // Report runs are off in the app: a report recipe with a trigger would arm a loop whose every
   // start is refused, so the save refuses it.
@@ -593,18 +593,15 @@ test('forgetting a recipe drops its record and versions and leaves the file', as
   );
 });
 
-test('the recipe list tells the editor which switched-off choices it may offer, from the controller options', async (t) => {
-  // Claim: the editor reads the same options that refuse a save or a run, so the app shows both
-  // choices as unavailable, and turning an option on offers that choice with no other change.
+test('the recipe list tells the editor whether it may offer report runs, from the controller option', async (t) => {
+  // Claim: the editor reads the same option that refuses a save or a run, so the app shows the
+  // choice as unavailable, and turning the option on offers it with no other change.
   lockPath(t);
-  for (const options of [{}, { checklistWork: true }, { reportRuns: true }] as const) {
+  for (const options of [{}, { reportRuns: true }] as const) {
     const { controller, command, draft } = await setup(t, options);
     const { projectId } = draft.payload as { projectId: string };
     const read = await controller.execute(command('ReadRecipes', { projectId }), 'local-owner');
     assert(read.data?.kind === 'recipes', JSON.stringify(read));
-    assert.deepEqual(read.data.available, {
-      checklistWork: 'checklistWork' in options,
-      reportRuns: 'reportRuns' in options,
-    });
+    assert.deepEqual(read.data.available, { reportRuns: 'reportRuns' in options });
   }
 });

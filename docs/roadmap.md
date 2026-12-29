@@ -72,11 +72,13 @@ These stay out of the first build. Each one gets its own gates when I enable it:
 - Arbitrary agent swarms and a plugin marketplace
 - A permanent background service and automatic updates
 - A CI helper for user projects: inspect workflows, explain cost and coverage, propose a candidate patch on request
-- Platforms beyond macOS, each with its own writer qualification. Linux runs a chat preview in 0.1.0; Windows waits on the port of process groups, the control socket and the file trust checks
+- Linux remains a preview. Windows has a test installer. Each platform needs its own checks for work that edits a project.
 
-## The 1.3.0 candidate
+## The 1.4.0 candidate
 
-The [1.1.4 release](releases.md#version-114) is the starting point. I am testing the changes planned for 1.2 and 1.3 together. [Upgrading](preview.md#upgrade-from-114) crosses three database versions. A saved thread must survive the move, and 1.1.4 must leave the newer home alone.
+The [1.1.4 release](releases.md#version-114) is the starting point. I am testing the changes planned for 1.2, 1.3 and 1.4 together. [Upgrading](preview.md#upgrade-from-114) crosses four database versions. A saved thread must survive the move, and 1.1.4 must leave the newer home alone.
+
+The [Assembly line](landing.md#the-assembly-line) reads the record of each change. I want the next item in a loop to start from the commit that took the last one. A change picked for a [spot check](landing.md#spot-checks) must wait even if every other check passed. An [organization](landing.md#rules-from-an-organization) can limit what I allow on this computer.
 
 [Captain](adr/0088-captain-answers-from-a-board-and-waits-for-a-click.md) brings work from several projects onto one board. Suggestions wait for my click. [Landing](landing.md) gives a project rules for taking a change as far as a merge or deploy. Both start off.
 
@@ -102,7 +104,7 @@ Version 0.3.0 holds the two parts I planned for it and a third, recipes. The [ch
 
 - Design systems. A project keeps its design system in one file in the W3C tokens format, which CrewKite can import from a token file or draft from a description. Every writing role gets the same brief whichever provider runs it. The controller checks each changed file against the tokens in the gate after a writing turn and at Accept, and a finding goes to the fixer with its lines. A project can declare a preview, and the reviewer gets screenshots of the views it names. CrewKite holds itself to the same rule: a test fails when the interface takes a color, size or spacing value from anywhere but its one token file. Shared components for every repeated part of the app, and a screenshot check of CrewKite's own screens before a build is signed, are not built.
 - GitHub in the thread, through the person's own GitHub sign-in. The thread follows a pull request's CI with every job, its status and its log, sends a failed job to the fixer as a new turn and re-runs failed jobs. Review comments show beside the lines they refer to. A merge checks the branch against its base first, shows what lands and needs a click, and the thread then follows the merge commit's workflows and deployments. The controller runs each GitHub step in its own code (ADR 0002), and every write goes through one journal that reconciles it by reading GitHub. Issues, labels, branch protection settings and releases stay out.
-- Recipes, loops and results. A recipe saves a crew and how it runs as one file in the project, a loop starts it on its own inside a budget, and results count what each step did on this device. [Terms](terms.md) maps the words. Checklist work for loops and report runs are in the build and switched off until their open items close. Graphs I draw myself, per-stage checks and a recipe that proposes its own changes from results ([Proposed ADR 0060](adr/0060-a-recipe-changes-from-results-only-through-a-proposal-i-approve.md)) come later.
+- Recipes, loops and results. A recipe saves a crew and how it runs as one file in the project, a loop starts it on its own inside a budget, and results count what each step did on this device. [Terms](terms.md) maps the words. A loop can work through a checklist file, or through the GitHub issues that a person with write access labelled. Report runs are in the build and switched off until their open items close. Graphs I draw myself, per-stage checks and a recipe that proposes its own changes from results ([Proposed ADR 0060](adr/0060-a-recipe-changes-from-results-only-through-a-proposal-i-approve.md)) come later.
 
 ## How I will judge it
 

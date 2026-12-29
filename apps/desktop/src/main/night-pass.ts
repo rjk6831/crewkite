@@ -54,17 +54,25 @@ export class PassKeeper {
       return { ...choice, loops, takeBack: project.takeBack };
     });
     const until = clock(asked.until);
+    const deploys = chosen.filter(({ level }) => level === 'deploy');
+    const does = deploys.length ? 'merge and deploy' : 'merge';
+    const where = [
+      ['merge', chosen.filter(({ level }) => level !== 'deploy')] as const,
+      ['merge and deploy', deploys] as const,
+    ].flatMap(([may, some]) =>
+      some.length ? [`${may} in ${list(some.map(({ name }) => name))}`] : [],
+    );
     const sure = await this.prompt({
       // macOS puts "CrewKite is trying to" in front of it.
-      reason: `let changes merge in ${list(chosen.map(({ name }) => name))} until ${until}${chosen.some(({ takeBack }) => takeBack) ? ', and take back a merge that breaks its base' : ''}`,
-      message: `Let changes merge until ${until}?`,
+      reason: `let every change that keeps your rules ${where.join(', and ')} until ${until}${chosen.some(({ takeBack }) => takeBack) ? ', and take back a merge that breaks its base' : ''}`,
+      message: `Let changes ${does} until ${until}?`,
       detail: [
         ...chosen.map(
           ({ name, into, level, loops, takeBack }) =>
             `${name}: ${into}${level === 'deploy' ? ', then a deploy' : ''}. ${loops.length ? `Loops: ${loops.join(', ')}. ` : ''}A merge that breaks it is ${takeBack ? 'taken back' : 'left for you'}.`,
         ),
         '',
-        'Nobody reads these changes first. Your landing rules, the review and the checks decide.',
+        `This one approval covers every ${does.replace(' and ', ' and every ')} until then that your rules allow. Changes that pass review and checks can land without another click. A spot check or a hold waits for you.`,
       ].join('\n'),
     });
     if (!sure) throw new Error('No night pass is open, because it was not confirmed.');

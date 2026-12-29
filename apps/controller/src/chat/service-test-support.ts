@@ -32,6 +32,7 @@ import type {
   ConnectionAssignment,
   Event,
   PlanRecipe,
+  PlanRecipeIssue,
   Project,
   SandboxLimits,
   Task,
@@ -220,6 +221,7 @@ export function recipeRun(
   recipe: Pick<PlanRecipe, 'crew' | 'graph'> &
     Partial<Pick<PlanRecipe, 'checks' | 'trigger' | 'work' | 'budget'>>,
   origin: 'manual' | 'schedule' = 'manual',
+  issue?: PlanRecipeIssue,
 ) {
   const projectId = (store.get('task', taskId) as Task).projectId;
   const recipeId = `rcp_0${'1'.repeat(25)}`;
@@ -265,6 +267,7 @@ export function recipeRun(
       versionHash,
       origin,
       item: origin === 'schedule' ? 'Next item' : null,
+      ...(issue ? { issue } : {}),
       state: 'running',
       findings: null,
       changedFiles: null,

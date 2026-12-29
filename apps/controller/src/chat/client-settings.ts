@@ -39,6 +39,9 @@ export const HELD_NAMES = [...SETTINGS, GIT].join(', ');
 const COMPARED_BYTES = 16 * 1024 * 1024;
 
 const settings = new Set<string>(SETTINGS);
+/** Whether a client or Git runs what a file or folder of this name says. */
+export const isClientSetting = (name: string) =>
+  settings.has(name.toLowerCase()) || name.toLowerCase() === GIT;
 const state = (path: string) => lstatSync(path, { throwIfNoEntry: false });
 const remove = (path: string) => rmSync(path, { recursive: true, force: true });
 const named = (copy: string, wanted: (name: string) => boolean) =>

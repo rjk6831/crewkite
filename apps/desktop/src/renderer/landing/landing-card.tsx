@@ -5,6 +5,8 @@ import {
   type LandingPolicy,
   type LandingRead,
   landingReaches,
+  type OrganizationRules,
+  organizationLines,
 } from '@crewkite/contracts';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ExternalLink } from '../external-link.tsx';
@@ -116,11 +118,13 @@ export function LandingCard({
           <h2 id="settings-landing">Landing</h2>
           <span className="st-detail">
             {read
-              ? read.paused
-                ? 'Paused'
-                : read.unconfirmed
-                  ? 'Waits for you'
-                  : levelLabel(read.policy.level)
+              ? read.organization?.problem
+                ? 'Blocked'
+                : read.paused
+                  ? 'Paused'
+                  : read.unconfirmed
+                    ? 'Waits for you'
+                    : levelLabel(read.policy.level)
               : 'Reading'}
           </span>
         </header>
@@ -152,6 +156,32 @@ export function LandingCard({
         <Landings source={source} read={read} onChanged={load} onOpenThread={onOpenThread} />
       )}
     </>
+  );
+}
+
+/** What an organization set for this computer. Its paths to hold are in the form's list as well. */
+function Organization({ rules, logWaits }: { rules: OrganizationRules; logWaits: string | null }) {
+  const lines = organizationLines(rules);
+  return (
+    <div className="ld-organization">
+      <p className="st-name">{rules.organization} sets rules on this computer</p>
+      <small className="st-hint">
+        {lines.length
+          ? 'Your own can be tighter and never looser. An administrator put these here.'
+          : 'They limit nothing yet. An administrator put them here.'}
+      </small>
+      {lines.length > 0 && (
+        <dl className="ld-facts">
+          {lines.map(({ id, label, says }) => (
+            <div key={id}>
+              <dt>{label}</dt>
+              <dd>{says}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {logWaits && <p className="st-error">{logWaits}</p>}
+    </div>
   );
 }
 
@@ -303,6 +333,14 @@ function RulesForm({
             controller where it was started, and open CrewKite again.
           </p>
         )}
+      {read.organization?.problem && (
+        <p className="st-error ld-elsewhere" role="status">
+          {read.organization.problem}
+        </p>
+      )}
+      {read.organization?.rules && (
+        <Organization rules={read.organization.rules} logWaits={read.logWaits} />
+      )}
       {read.unconfirmed && !edited && (
         <div className="st-row ld-again" role="status">
           <p className="st-error">{read.unconfirmed}</p>
@@ -529,7 +567,9 @@ function RulesForm({
             <div className="st-field">
               <span className="st-name">Limits</span>
               <small className="st-hint">
-                A landing that reaches one of these is held, and so is a change that is larger.
+                A landing that reaches one of these is held, and so is a change that is larger. A
+                spot check holds a share of the changes that passed everything, so you can read
+                them.
               </small>
             </div>
             <div className="ld-numbers">

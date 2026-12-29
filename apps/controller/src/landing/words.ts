@@ -2,6 +2,8 @@ import {
   type ChatCheckRun,
   type Landing,
   type LandingLevel,
+  type PlanRecipeIssue,
+  repositoryName,
   suggestedSubject,
 } from '@crewkite/contracts';
 import { fixerBrief, quoted } from '../chat/prompt.ts';
@@ -21,6 +23,8 @@ const count = (number: number, word: string) => `${number} ${word}${number === 1
  */
 export function plainTitle(title: string): string {
   const text = redact(title)
+    .replace(/https?:\/\/\S*/gi, '')
+    .replace(/\bGH-(?=\d)/gi, '')
     .replace(/[@#<>[\]`*]/g, '')
     .replace(/\bskip-checks\b/gi, '')
     .replace(/\s+/g, ' ')
@@ -56,6 +60,7 @@ export function pullRequestText(
   landing: Landing,
   facts: LandedFacts,
   newest: string | null,
+  issue?: PlanRecipeIssue,
 ): string {
   const goesOn =
     landing.policy.level === 'pull-request'
@@ -65,6 +70,7 @@ export function pullRequestText(
     'No person read this change before it was opened. It met the landing rules saved for this project.',
     goesOn,
     '',
+    ...(issue ? [issueLine(issue, landing.policy.repository)] : []),
     `- Commit: ${landing.commit}`,
     `- Base: ${landing.policy.base} at ${short(landing.onto)}`,
     `- Size: ${count(facts.files, 'file')}, ${count(facts.lines, 'line')} added or removed`,
@@ -73,6 +79,18 @@ export function pullRequestText(
     `- Review: no open findings, ${facts.independent ? 'by a reviewer that wrote none of it' : 'by a reviewer that may also have written part of it'}`,
     `- ${recordLine(newest)}`,
   ].join('\n');
+}
+
+/** The issue the change came from, in the words that make GitHub close it once this merges. */
+function issueLine(
+  { repository, number, by }: PlanRecipeIssue,
+  into: Landing['policy']['repository'],
+): string {
+  const at = (repo: PlanRecipeIssue['repository']) => repositoryName(repo).toLowerCase();
+  const home = into && at(repository) === at(into);
+  return into?.host.toLowerCase() === repository.host.toLowerCase()
+    ? `- Closes ${home ? '' : `${repository.owner}/${repository.name}`}#${number}, which ${by} labelled as work`
+    : `- Work: issue ${number} of ${repositoryName(repository)}, which ${by} labelled`;
 }
 
 /**
@@ -119,14 +137,18 @@ export const remoteBrief = (logs: readonly { name: string; text: string }[]): st
 
 export const reviewBrief = (review: string): string => fixerBrief(review);
 
-/** Where a landing went, as one line for the thread, the notice and the record. */
-export function landedLine(landing: Landing): string {
+/**
+ * Where a landing went, as one line for the thread, the notice and the record. `spotted` says the
+ * person let it go on after a spot check. Whether they read it, CrewKite cannot know.
+ */
+export function landedLine(landing: Landing, spotted: boolean): string {
   const { policy, pr } = landing;
+  const who = spotted ? 'You let it merge after a spot check.' : 'No person reviewed it.';
   const reached: Record<Exclude<LandingLevel, 'off'>, string> = {
     branch: `Landed on ${landing.branch} at ${short(landing.commit)}.`,
     'pull-request': `Opened pull request #${pr?.number} for ${landing.branch}.`,
-    merge: `Merged pull request #${pr?.number} into ${policy.base} at ${short(landing.mergeCommit)}. No person reviewed it.`,
-    deploy: `Merged pull request #${pr?.number} and ran ${policy.workflow} on ${policy.base} at ${short(landing.mergeCommit)}. No person reviewed it.`,
+    merge: `Merged pull request #${pr?.number} into ${policy.base} at ${short(landing.mergeCommit)}. ${who}`,
+    deploy: `Merged pull request #${pr?.number} and ran ${policy.workflow} on ${policy.base} at ${short(landing.mergeCommit)}. ${who}`,
   };
   return policy.level === 'off' ? 'Landed.' : reached[policy.level];
 }

@@ -4,6 +4,7 @@ import { ChatCrewSchema } from './chat.ts';
 import { SavedCrewSchema } from './crews.ts';
 import { hashCanonical } from './hash.ts';
 import {
+  IssueRefusalSchema,
   PlanRecipeSchema,
   type PlanScheduleNote,
   PlanScheduleNoteSchema,
@@ -43,11 +44,25 @@ const interval = { kind: 'interval', everyMinutes: 60 };
 const budget = { maxRuns: 5, maxUsedPercent: { anthropic: 80, openai: 70 }, maxWaiting: 3 };
 const work = { kind: 'request', text: 'Fix the oldest failing test.' };
 const scheduled = { ...manual, trigger: interval, budget, work };
+const repository = { host: 'github.com', owner: 'acme', name: 'shop' };
+const issues = { kind: 'issues', repository, label: 'crewkite' };
 
 test('a schedule needs a budget, its work and a limit for every metered provider a run can reach, and a manual recipe holds neither', () => {
   for (const [name, recipe, valid] of [
     ['a manual recipe with no budget and no work', manual, true],
     ['a schedule with budget and work', scheduled, true],
+    ['a loop on GitHub issues', { ...scheduled, schema: 2, work: issues }, true],
+    ['the same in schema 1, which no older CrewKite reads', { ...scheduled, work: issues }, false],
+    [
+      'a label with spaces around it',
+      { ...scheduled, schema: 2, work: { ...issues, label: ' crewkite' } },
+      false,
+    ],
+    [
+      'a repository that is a path',
+      { ...scheduled, schema: 2, work: { ...issues, repository: { ...repository, name: '..' } } },
+      false,
+    ],
     ['a schedule with no budget', { ...scheduled, budget: null }, false],
     ['a schedule with no work', { ...scheduled, work: null }, false],
     ['a manual recipe that carries a budget', { ...manual, budget }, false],
@@ -342,6 +357,16 @@ test('every schedule note reads as one plain line', () => {
     { code: 'recipe-missing', at },
     { code: 'recipe-invalid', at },
     { code: 'checklist-unreadable', at, path: 'TODO.md' },
+    { code: 'checklist-unreadable', at, path: 'TODO.md', line: 12 },
+    { code: 'issues-none', at, repository, label: 'crewkite' },
+    ...IssueRefusalSchema.options.map((why) => ({
+      code: 'issues-none' as const,
+      at,
+      repository,
+      label: 'crewkite',
+      passed: { number: 12, why, count: 1 },
+    })),
+    { code: 'issues-unread', at, reason: 'gh could not start.' },
     { code: 'start-refused', at, reason: 'This project has no commit yet.' },
     { code: 'run-active', at },
     { code: 'allowance-unknown', at, family: 'anthropic' },
@@ -366,6 +391,16 @@ test('every schedule note reads as one plain line', () => {
   assert.equal(
     planScheduleLine({ code: 'waiting-limit', at, waiting: 1 }),
     'Paused. 1 run is waiting for you.',
+  );
+  assert.equal(
+    planScheduleLine({
+      code: 'issues-none',
+      at,
+      repository: { ...repository, host: 'git.example.com' },
+      label: 'crewkite',
+      passed: { number: 12, why: 'long', count: 3 },
+    }),
+    'Did not start. Issue 12 of git.example.com/acme/shop is longer than a request can be. Shorten it, then label it again. 2 more issues wait too.',
   );
   assert.equal(
     planScheduleLine({ code: 'allowance-limit', at, family: 'openai', used: 86, limit: 80 }),

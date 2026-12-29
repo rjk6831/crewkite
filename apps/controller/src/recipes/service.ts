@@ -100,18 +100,12 @@ export function recipeFileRefusal(file: string): RecipeRefused {
   );
 }
 
-/** The refusal for a choice a controller option has switched off. A save and a run share it. */
-export function switchedOff(option: 'checklistWork' | 'reportRuns'): RecipeRefused {
-  return option === 'checklistWork'
-    ? new RecipeRefused(
-        'recipe-work-unavailable',
-        'Checklist work is not available in this version. Give the loop a fixed request.',
-      )
-    : new RecipeRefused(
-        'recipe-shape-unavailable',
-        'Report only runs are not available in this version. Set Run type to Changes files.',
-      );
-}
+/** The refusal while a controller option has report runs switched off. A save and a run share it. */
+export const reportsOff = () =>
+  new RecipeRefused(
+    'recipe-shape-unavailable',
+    'Report only runs are not available in this version. Set Run type to Changes files.',
+  );
 
 const notFound = () => new RecipeRefused('recipe-not-found', 'That recipe is not saved here.');
 
@@ -141,12 +135,6 @@ export type RecipeDeps = {
   forgotten?: (recipeId: string) => void;
   /** A project's recipes changed, so clients read them again. */
   changed: (projectId: string, recipeId: string | null) => void;
-  /**
-   * Whether a loop may take its work from a checklist file. Off unless set: the reader reads the
-   * file line by line and does not follow every rule of the markup, so it can take a line that
-   * is no visible open item. Upgrade: read the file with a full parser, then turn this on.
-   */
-  checklistWork?: boolean;
   /** Whether a report recipe may run, so whether one may be given a loop. See RunDeps. */
   reportRuns?: boolean;
 };
@@ -189,10 +177,7 @@ export class Recipes {
       folder,
       recipes: shown.map(({ path, record }) => this.entry(root, path, record).entry),
       more: records.length + files.length - shown.length,
-      available: {
-        checklistWork: this.deps.checklistWork === true,
-        reportRuns: this.deps.reportRuns === true,
-      },
+      available: { reportRuns: this.deps.reportRuns === true },
     };
   }
 
@@ -274,11 +259,9 @@ export class Recipes {
         `${path} already holds another recipe. Pick another path.`,
       );
     const recipe = PlanRecipeSchema.parse(payload.body);
-    if (recipe.work?.kind === 'checklist' && !this.deps.checklistWork)
-      throw switchedOff('checklistWork');
     // A report recipe with a trigger would arm a loop whose every start is refused.
     if (recipe.shape === 'report' && recipe.trigger.kind !== 'manual' && !this.deps.reportRuns)
-      throw switchedOff('reportRuns');
+      throw reportsOff();
     // A once loop whose time has passed would start the moment it is armed. The editor refuses
     // such a time under its field, and another client gets the same answer here.
     if (

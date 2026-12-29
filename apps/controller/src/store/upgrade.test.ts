@@ -806,6 +806,7 @@ for (const [from, steps] of [
   [39, [43]],
   [40, [43]],
   [40, [42, 43]],
+  [40, [44]],
 ] as const)
   test(`a schema ${from} home reaches ${steps.join(' and then ')} with every row intact and nothing turned on`, (t) => {
     const { directory, database, before } = releasedHome(t, from, EFFECTS);
@@ -859,7 +860,7 @@ for (const [from, steps] of [
         copy.close();
       }
     }
-    for (const version of steps.at(-1) === 43 ? [39, 40, 42] : [39, 40])
+    for (const version of [39, 40, 42, 43].filter((old) => old < (steps.at(-1) ?? 0)))
       assert.throws(
         () => assertSchemaCompatibility(database, migrationsThroughOnce(directory, version)),
         /^Error: The database needs a newer controller\.$/,

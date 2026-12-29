@@ -6,6 +6,7 @@ import {
   landingReaches,
 } from '@crewkite/contracts';
 import { withoutHiddenCharacters } from '../chat/redact.ts';
+import { onlyTicks } from '../recipes/checklist.ts';
 import type { ChangedFile, LandingChange } from './change.ts';
 import { BUILD_PROGRAM, extension, isDocument, isPlainWork, namesKind } from './kinds.ts';
 import { isLock, objectIn, oddRange, readLock, unlocked } from './locks.ts';
@@ -273,6 +274,8 @@ export type GateInput = {
   policy: Pick<LandingPolicy, 'allow' | 'hold' | 'tests' | 'dependencies' | 'limits' | 'level'>;
   /** The project's files that a check runs. */
   checks: CheckFiles;
+  /** The files that loops of the project take their work from. */
+  lists: ReadonlySet<string>;
   /** The text of one side of a file, by its object name. */
   side: (oid: string) => string | null;
   /** False for one commit of several. Its size and its tests count in the whole change alone. */
@@ -354,7 +357,7 @@ const unknownKind = (path: string) => {
 
 function holdPath(
   entry: ChangedFile,
-  { policy, side }: GateInput,
+  { policy, lists, side }: GateInput,
   /** What the checks run, in lower case. */
   run: ReadonlySet<string>,
   hold: Hold,
@@ -379,6 +382,17 @@ function holdPath(
   if (matches(SECRET_FILES, path)) hold('secret', path, 'The name is one keys are kept under.');
   if (DOTTED.test(path) || matches(AUTOMATION, path))
     hold('automation', path, 'This file configures Git, CI, a tool or an agent.');
+  // A loop works through its list with nobody there, so a run that could add to it would hand
+  // itself its next work.
+  if ([...lists].some((list) => list.toLowerCase() === lower)) {
+    const [old, next] = [side(entry.oldOid), side(entry.newOid)];
+    if (old === null || next === null || !onlyTicks(old, next))
+      hold(
+        'automation',
+        path,
+        'A loop takes its work from this list. A change may only tick items.',
+      );
+  }
   const manifest = isManifest(path) || isPackageJson(path);
   // A test and a manifest are often named by a check. Each has a rule of its own below.
   if (matches(CHECKS, path) || (run.has(lower) && !manifest && !matches(TEST_NAMES, path)))

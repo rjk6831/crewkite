@@ -474,6 +474,30 @@ test('a client that refuses the rules is held, and its message moves with that r
     });
 });
 
+test('extending a time away from 1.1.4 keeps its rules until the next one', (t) => {
+  const on = awayThread(t, editingAdapter([]));
+  assert.equal(on.leave(2), null);
+  const since = on.away.current()?.since;
+  assert.ok(since);
+  // Read the old receipt through the store, before the new fields have their defaults.
+  on.store.db.exec(
+    `UPDATE receipts SET result=json_remove(result,
+      '$.data.record.sandbox', '$.data.record.nightPass',
+      '$.data.changes', '$.data.moreChanges', '$.data.stops') WHERE command_key='away'`,
+  );
+  const set = () => on.store.transaction(() => on.away.set(on.until(8)));
+  assert.equal(set(), null);
+  const kept = on.away.current();
+  assert.equal(kept?.since, since);
+  assert.equal(kept?.until, on.until(8));
+  assert.equal(kept?.sandbox, null);
+  assert.deepEqual(kept?.nightPass, []);
+  on.back();
+  assert.equal(set(), null);
+  assert.deepEqual(on.away.current()?.sandbox, { sites: [] });
+  assert.deepEqual(on.away.current()?.nightPass, []);
+});
+
 test('a time away has an end, a bound, and outlives the controller', (t) => {
   const on = awayThread(t, editingAdapter([]));
   assert.match(on.leave(25) ?? '', /24 hours/);

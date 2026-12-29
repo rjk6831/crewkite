@@ -15,6 +15,7 @@ const LIMITS = {
   files: 40,
   lines: 1000,
   usageLeft: 20,
+  spotCheck: 0,
 };
 
 /** Runs a landing to its wait on GitHub, does `act`, and lets it look again. */

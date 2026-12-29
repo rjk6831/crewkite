@@ -14,6 +14,7 @@ import {
   type PlanRecipesRead,
   PlanRecipesReadSchema,
   type PlanRecipeTrigger,
+  planWorkLine,
   resolveGraphPolicy,
 } from '@crewkite/contracts';
 import { scheduleSaid } from '../../../desktop/src/renderer/recipes/model.ts';
@@ -207,9 +208,7 @@ export function recipeShowText(read: PlanRecipeRead, catalog?: ChatCatalogRead):
                   (feature) => `  ${feature.id}  ${feature.checks.join(', ')}`,
                 ),
               ]
-            : [
-                `Work       ${body.work.kind === 'request' ? (body.work.text.split('\n')[0] ?? '') : `checklist ${body.work.path}`}`,
-              ]),
+            : [`Work       ${planWorkLine(body.work)}`]),
         ]
       : []),
     ...(entry.schedule ? [`Loop       ${scheduleText(entry)}`] : []),

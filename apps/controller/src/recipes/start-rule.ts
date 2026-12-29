@@ -14,6 +14,7 @@ import {
   type PlanScheduleState,
   windowAppliesTo,
 } from '@crewkite/contracts';
+import type { IssueOffer, IssuesWork } from '../github/issues.ts';
 import type { ChecklistItem } from './checklist.ts';
 
 // When a schedule starts a run, and when a turn of a scheduled run may start (ADR 0058). Every
@@ -87,7 +88,12 @@ export type PreconditionInput = {
     family: ChatFamily;
   } | null;
   /** What the checklist offers, for a schedule whose work is a checklist. */
-  checklist: { path: string; next: ChecklistItem['kind'] } | null;
+  checklist: { path: string; next: ChecklistItem['kind']; line?: number } | null;
+  /**
+   * What GitHub offers, for a schedule whose work is issues. The offer is null until it was read,
+   * and taken once another run has the issue.
+   */
+  issues: { work: IssuesWork; offer: IssueOffer | { kind: 'taken' } | null } | null;
 };
 
 export type Precondition =
@@ -98,7 +104,7 @@ export type Precondition =
  * What decides a start before the allowance is read, or null when only the allowance is left. A
  * schedule that is not active does nothing. A recipe file that is not the armed version pauses.
  * Rows 1 to 4 of the table come next, so a stop or a pause still wins over a crew member who is
- * not ready. The checklist is read last, before any usage read.
+ * not ready. The checklist and the issues are read last, before any usage read.
  */
 export function precondition(input: PreconditionInput): Precondition | null {
   const { at } = input;
@@ -115,11 +121,31 @@ export function precondition(input: PreconditionInput): Precondition | null {
     };
   const checklist = input.checklist;
   if (checklist?.next === 'unreadable')
-    return { action: 'pause', note: { code: 'checklist-unreadable', at, path: checklist.path } };
+    return {
+      action: 'pause',
+      note: {
+        code: 'checklist-unreadable',
+        at,
+        path: checklist.path,
+        ...(checklist.line === undefined ? {} : { line: checklist.line }),
+      },
+    };
   if (checklist?.next === 'done')
     return { action: 'stop', note: { code: 'checklist-done', at, path: checklist.path } };
   // Every unchecked item is held by an earlier run, so nothing is new to say.
   if (checklist?.next === 'held') return { action: 'skip', note: null };
+  const issues = input.issues;
+  if (issues?.offer?.kind === 'unread')
+    return { action: 'skip', note: { code: 'issues-unread', at, reason: issues.offer.reason } };
+  if (issues?.offer?.kind === 'none') {
+    const { repository, label } = issues.work;
+    const { passed } = issues.offer;
+    return {
+      action: 'skip',
+      note: { code: 'issues-none', at, repository, label, ...(passed ? { passed } : {}) },
+    };
+  }
+  if (issues?.offer?.kind === 'taken') return { action: 'skip', note: null };
   return null;
 }
 

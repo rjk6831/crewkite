@@ -19,6 +19,7 @@ import {
   recordNote,
   rulesLine,
   savedNote,
+  spotCheckWords,
 } from './model.ts';
 
 const policy: LandingPolicy = {
@@ -176,6 +177,17 @@ test('only a level that merges asks for a yes, and a deploy names its workflow',
     [{ scanner: null }, /The sandbox hides your home folder and provider sign-ins\.$/],
   ] as const)
     assert.match(confirmation({ ...policy, ...patch }) ?? '', last);
+  assert.match(says ?? '', /GitHub account, and no person reads them first\. release/);
+  const spot = (spotCheck: number) => {
+    const rules = { ...policy, limits: { ...policy.limits, spotCheck } };
+    assert.ok(rulesLine(rules).includes(`Spot check: ${spotCheckWords(spotCheck)}. `));
+    return confirmation(rules) ?? '';
+  };
+  assert.match(
+    spot(10),
+    /account\. About one change in 10 waits for you first, and no person reads the others\. /,
+  );
+  assert.match(spot(1), /^Changes a model wrote .+ account\. Each one waits for you first\. /);
 });
 
 test('a save says so only when the rules count from now on', () => {
@@ -187,7 +199,7 @@ test('a save says so only when the rules count from now on', () => {
 test('the question names the rules it is about', () => {
   assert.equal(
     rulesLine(policy),
-    'May land: src/**, docs. Your paths that wait: none. Your checks: pnpm verify. Sites the checks reach: none. Reviewer: a provider that wrote none of the change. Changed tests: wait. Dependencies: wait. Scheduled runs: do not land. Scanner: /opt/scan. Your hooks: none. At most 5 a day, each up to 40 files, 1,000 lines, 2 repairs and 60 minutes. Usage kept: 20%.',
+    'May land: src/**, docs. Your paths that wait: none. Your checks: pnpm verify. Sites the checks reach: none. Reviewer: a provider that wrote none of the change. Changed tests: wait. Dependencies: wait. Scheduled runs: do not land. Scanner: /opt/scan. Your hooks: none. At most 5 a day, each up to 40 files, 1,000 lines, 2 repairs and 60 minutes. Spot check: none. Usage kept: 20%.',
   );
   const looser = {
     ...policy,
@@ -205,7 +217,7 @@ test('the question names the rules it is about', () => {
       dependencies: 'allow',
       scheduled: true,
     } as LandingPolicy),
-    'May land: any path. Your paths that wait: src/billing. Your checks: only what the thread has. Sites the checks reach: registry.npmjs.org. Reviewer: any provider. Changed tests: may land. Dependencies: may land. Scheduled runs: may land. Scanner: none. Your hooks: none. At most 5 a day, each up to 40 files, 1,000 lines, 2 repairs and 60 minutes. Usage kept: 20%.',
+    'May land: any path. Your paths that wait: src/billing. Your checks: only what the thread has. Sites the checks reach: registry.npmjs.org. Reviewer: any provider. Changed tests: may land. Dependencies: may land. Scheduled runs: may land. Scanner: none. Your hooks: none. At most 5 a day, each up to 40 files, 1,000 lines, 2 repairs and 60 minutes. Spot check: none. Usage kept: 20%.',
   );
 });
 
@@ -241,6 +253,7 @@ const landing = (patch: Partial<Landing>): Landing => ({
   files: null,
   behind: null,
   scan: null,
+  picked: false,
   ...patch,
 });
 

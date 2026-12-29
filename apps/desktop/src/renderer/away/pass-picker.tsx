@@ -30,8 +30,9 @@ export function PassPicker({
     <fieldset className="aw-pass">
       <legend>Night pass</legend>
       <p>
-        Pick where finished changes may merge while nobody is here, by the landing rules you saved.
-        The pass holds through a restart of the controller, and it ends when you are back.
+        One approval covers every merge and deploy your rules allow in the projects you pick.
+        Changes can land without another click. A spot check or a hold waits for you. The pass ends
+        when you come back or quit CrewKite.
       </p>
       {choices.map((choice) => {
         const { projectId, name, held, loops } = choice;

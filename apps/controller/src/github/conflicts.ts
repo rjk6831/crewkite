@@ -37,11 +37,11 @@ export function mergeTarget(remote: string, branch: string): boolean {
   return remoteName.safeParse(remote).success && branchName.safeParse(branch).success;
 }
 
-/** Where a fetched base waits while the merge is checked. Nothing else writes it. */
-function fetchedRef(taskId: string) {
-  if (!/^tsk_[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(taskId))
-    throw new Error('Invalid thread identity.');
-  return `refs/crewkite/fetched/${taskId}`;
+/** Where a fetched base waits while its thread or its project reads it. Nothing else writes it. */
+function fetchedRef(id: string) {
+  if (!/^(?:tsk|prj)_[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(id))
+    throw new Error('Invalid thread or project identity.');
+  return `refs/crewkite/fetched/${id}`;
 }
 
 /**
@@ -50,9 +50,9 @@ function fetchedRef(taskId: string) {
  */
 export async function fetchBase(
   run: ToolRunner,
-  input: { root: string; remote: string; branch: string; taskId: string },
+  input: { root: string; remote: string; branch: string; id: string },
 ): Promise<{ commit: string } | { reason: string; next: string }> {
-  const ref = fetchedRef(input.taskId);
+  const ref = fetchedRef(input.id);
   const fetched = await run(
     'git',
     [
@@ -81,9 +81,9 @@ export async function fetchBase(
 }
 
 /** Remove the fetched ref. Once the thread's own ref pins the base, nothing needs it. */
-export function dropFetched(root: string, taskId: string) {
+export function dropFetched(root: string, id: string) {
   try {
-    git(root, ['update-ref', '-d', fetchedRef(taskId)]);
+    git(root, ['update-ref', '-d', fetchedRef(id)]);
   } catch {
     // A ref left behind keeps one commit alive and changes nothing else.
   }

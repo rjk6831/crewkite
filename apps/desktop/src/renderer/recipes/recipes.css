@@ -431,7 +431,7 @@
 .rc-row.is-check {
   grid-template-columns: minmax(0, 1fr);
 }
-.rc-row > :is(.rc-note, .rc-problem, .rc-text, .rc-command) {
+.rc-row > :is(.rc-note, .rc-problem, .rc-text, .rc-command, .rc-issues) {
   grid-column: 2;
 }
 .rc-row.is-check > :is(.rc-note, .rc-problem) {
@@ -884,7 +884,8 @@
   .rc-row {
     grid-template-columns: minmax(0, 1fr);
   }
-  .rc-row > :is(.rc-note, .rc-problem, .rc-text, .rc-command, .rc-ticks, .crew-builders) {
+  .rc-row
+    > :is(.rc-note, .rc-problem, .rc-text, .rc-command, .rc-issues, .rc-ticks, .crew-builders) {
     grid-column: 1;
   }
   /* The role goes above its pickers, which keep their three columns. */
@@ -1037,6 +1038,16 @@
 .rc-feature > fieldset label {
   grid-template-columns: auto minmax(0, 1fr);
   overflow-wrap: anywhere;
+}
+.rc-issues {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: var(--space-4);
+}
+.rc-issues > label {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
 }
 .rc-features > .button,
 .rc-feature > .button {

@@ -28,6 +28,7 @@ const judge = (
     change: { files, lines: files.reduce((sum, { added }) => sum + added.length, 0) },
     policy: { ...DEFAULT_LANDING_POLICY, ...policy },
     checks: { files: new Set(checked), whole: true },
+    lists: new Set(),
     side: () => before,
     whole: true,
   }).map(({ rule }) => rule);
@@ -232,6 +233,7 @@ test('where GitHub is asked about packages, only what CrewKite can match goes on
       change: { files: changed, lines: 0 },
       policy: { ...DEFAULT_LANDING_POLICY, ...known },
       checks: { files: new Set(), whole: true },
+      lists: new Set(),
       side: (oid) => sides.get(oid) ?? null,
       whole,
     }).map(({ rule, path }) => `${rule} ${path}`);
@@ -266,6 +268,23 @@ test('where GitHub is asked about packages, only what CrewKite can match goes on
   assert.deepEqual(judge([file('package-lock.json')], { ...known, level: 'pull-request' }), [
     'dependencies',
   ]);
+});
+
+test('a change may tick a list that a loop works through, and add nothing to it', () => {
+  const list = '- [x] one\n- [ ] two\n';
+  const read = (after: string | null, path = 'docs/todo.md') =>
+    findingsIn({
+      change: { files: [file(path)], lines: 1 },
+      policy: DEFAULT_LANDING_POLICY,
+      checks: { files: new Set(), whole: true },
+      lists: new Set(['docs/TODO.md']),
+      side: (oid) => (oid.startsWith('a') ? list : after),
+      whole: true,
+    }).map(({ rule }) => rule);
+  assert.deepEqual(read(list.replace('[ ]', '[x]')), []);
+  assert.deepEqual(read(`${list}- [ ] three\n`), ['automation']);
+  assert.deepEqual(read(null), ['automation']);
+  assert.deepEqual(read(`${list}- [ ] three\n`, 'docs/other.md'), []);
 });
 
 test('a package that comes or goes waits, wherever dependencies may land', () => {
@@ -517,6 +536,7 @@ test('what a check runs is held whatever it is, and a named test or manifest kee
       change: { files: [], lines: 0 },
       policy: DEFAULT_LANDING_POLICY,
       checks: unread,
+      lists: new Set(),
       side: () => null,
       whole: true,
     }).map(({ rule }) => rule),
@@ -541,6 +561,10 @@ test('words that leave the computer are one plain line', () => {
   assert.equal(Buffer.byteLength(clean('é'.repeat(300), 300)) <= 300, true);
   assert.equal(plainTitle('Ask @dana [skip ci] <b>#12</b>'), 'Ask dana skip ci b12/b');
   assert.equal(plainTitle('\u202e@'), 'Update');
+  assert.equal(
+    plainTitle('Closes https://github.com/acme/shop/issues/3 and fixes GH-4'),
+    'Closes and fixes 4',
+  );
   assert.equal(
     landingBranch('Añadir impuestos!', 'lnd_01K5R2ABCDEF'),
     'feat/anadir-impuestos-abcdef',

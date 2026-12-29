@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   ChevronLeft,
   ChevronRight,
+  Factory,
   Folder,
   FolderPlus,
   Info,
@@ -46,6 +47,9 @@ import { CrashBanner } from './diagnostics.tsx';
 import { Empty, WorkspaceEmpty } from './empty-state.tsx';
 import { ExternalLink } from './external-link.tsx';
 import { openingThread, parseLastThread } from './last-thread.ts';
+import { LinePage } from './line/line-page.tsx';
+import { waiting } from './line/model.ts';
+import { useLine } from './line/use-line.ts';
 import { BrandLogo } from './living-kite-mark.tsx';
 import { useLocalReconnect } from './local-setup.tsx';
 import { Onboarding } from './onboarding/onboarding.tsx';
@@ -575,7 +579,7 @@ export function App() {
         : titleCase(connection);
   const reading = useRef<ReadingPosition | null>(null);
   const [page, setPage] = useState<
-    'tasks' | 'settings' | 'recipes' | 'design' | 'away' | 'captain'
+    'tasks' | 'settings' | 'recipes' | 'design' | 'away' | 'line' | 'captain'
   >('tasks');
   // A thread whose plan graph Settings opens full size, from Open full size under the plan card.
   const [planGraphOf, setPlanGraphOf] = useState<string | null>(null);
@@ -771,6 +775,12 @@ export function App() {
       if (leave.read?.record && !leave.read.active) closeAwaySummary(leave.read.record.since);
       setPage('away');
     });
+  // The rail shows the assembly line once a project has one. The palette always opens it.
+  const lines = useLine(connection === 'connected' ? workspace.source : undefined, 7, {
+    beside: page,
+  }).value;
+  const standing = waiting(lines);
+  const openLine = () => away(() => setPage('line'));
   // The rail button and the palette open the page the same way. Already open, it stays as it
   // is, a draft from a thread included.
   const openRecipes = () => {
@@ -1271,6 +1281,22 @@ export function App() {
             </span>
             <ChevronRight size={12} aria-hidden="true" />
           </button>
+          {(page === 'line' || !!lines?.lines.length) && (
+            <button
+              type="button"
+              className={`nav-item ${page === 'line' ? 'active' : ''}`}
+              aria-current={page === 'line' ? 'page' : undefined}
+              aria-label={standing ? `Assembly line, ${standing} waiting for you` : 'Assembly line'}
+              onClick={openLine}
+              data-tooltip="Assembly line"
+            >
+              <Factory size={16} aria-hidden="true" />
+              <span className="nav-text">
+                {standing ? `Assembly line (${standing})` : 'Assembly line'}
+              </span>
+              <ChevronRight size={12} aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
             className={`nav-item ${page === 'recipes' ? 'active' : ''}`}
@@ -1461,6 +1487,13 @@ export function App() {
             source={workspace.source}
             read={leave.read}
             refresh={leave.refresh}
+            hasThread={(id) => !removed.has(id)}
+            onOpenThread={openThread}
+            onClose={() => setPage('tasks')}
+          />
+        ) : page === 'line' && workspace.source ? (
+          <LinePage
+            source={workspace.source}
             hasThread={(id) => !removed.has(id)}
             onOpenThread={openThread}
             onClose={() => setPage('tasks')}
@@ -1673,6 +1706,7 @@ export function App() {
                 }),
               openRecipes,
               openAway,
+              openLine,
               openCaptain: captain?.on ? openCaptain : null,
               about: () => setAbout(true),
               switchThread: (step) => {

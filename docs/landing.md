@@ -24,8 +24,9 @@ The security decision comes first, while you are here and can think about it. Yo
 |---|---|---|
 | Merge | The rules, and one yes that names the repository and the base. | The exact commit keeps every rule, and the checks GitHub requires pass. |
 | Deploy | The same yes, with the workflow you name. | The merge is on the base, and its checks pass there. |
+| A night away | One fingerprint for the projects you pick, in a [night pass](#at-night). | The same as by day. |
 
-A change that does not keep a rule waits for you, and the others go on. If you would rather look first, keep the level at Open a pull request and merge yourself.
+A change that does not keep a rule waits for you, and the others go on. If you would rather look at some of them, set a [spot check](#spot-checks), or keep the level at Open a pull request and merge yourself.
 
 ## Set it up
 
@@ -87,6 +88,7 @@ Where changes merge by themselves, two changes to one file don't run side by sid
 
 - A part of a loop's plan waits before it starts when an earlier change works on a file it names. The thread says which change and which file. The other parts go on.
 - A loop whose plan names no files waits for every earlier change, and later loops wait for it. Ask for the files in the recipe's request if you want more done in a night.
+- The list a loop works through counts as one of its files, whether its plan names it or not. Each run ticks its item there.
 - A finished change that shares a file with an earlier one waits before its gates, and its minutes do not run. Then it takes the newer base in, and the review and the checks run on the result.
 - A loop that changed a file its plan did not name is held for you when another change works on that file.
 
@@ -97,6 +99,7 @@ The wait ends when the change in front has landed, was stopped or is held. A cha
 These rules have no switch:
 
 - Files and folders whose names start with a dot, CI workflows, Git hooks, and instruction files that coding agents read
+- Any change but a tick in a checklist that one of the project's loops works through. A run could otherwise give the loop its next job.
 - What the checks run: test, lint and build settings and the files they load, scripts in `package.json`, and the scripts, local actions and modules that your checks, your workflows and your build files name. A tool that is a package of the project counts too when a check calls it by its package or program name, as `npx acme-check` does, or when a lint or test setting loads it. The call may stand in a script, a recipe or a command that a script starts. For such a package CrewKite holds the files its `package.json` names as programs and entry points. A short name under `imports` in `package.json`, such as `#lint`, leads to its file as well. CrewKite reads all these names on the base, where the change cannot edit them, and follows them from script to script.
 - A package that is added, removed or renamed, and any field of a `package.json` that may change what an install or a check runs, such as its version, programs and entry points. An install links a package of the project under its name, so a new name can put it where a test tool was.
 - Deploy settings, container files, infrastructure folders and database migrations
@@ -172,6 +175,8 @@ Pick the projects on the Away page as you leave, or later that evening. If the r
 
 The pass changes nothing else. The rules, the review, the checks, the limits, a pause and the line hold as they do by day.
 
+A loop in a project that merges starts each run from the newest commit of the base, by day and at night, so it builds on what landed before it. Your own checkout is never moved. A run starts from your commit when you have work there that the base does not have, or when a file came in that a provider's client or Git would run. Pull once, and the loop moves on. [Proposed ADR 0104](adr/0104-a-loop-starts-from-the-newest-main.md) records the decision.
+
 ### When a merge breaks the base
 
 A check that fails on the base after a merge, or a deploy that fails, pauses landing in the project. By day the red base then waits for you. At night the pass can let CrewKite take its merge back. [Proposed ADR 0094](adr/0094-take-a-bad-merge-back-at-night.md) records the decision. CrewKite does one step at a time and reads each on GitHub before the next:
@@ -200,12 +205,21 @@ A pull request that is open by then stays open for you. If you come back while C
 | Files | 40 | Held. |
 | Lines added and removed | 1,000 | Held. |
 | Usage kept | 20% | No repair starts on a provider with less than this left. |
+| Spot check, one in | 0, which is none | Held right before the merge, although every gate let it through. |
 
 Where changes merge by themselves, a change gets two fixes in all. Those its crew made before the landing count, on every part of a plan and in its closing review, and so does one for a conflict. A change that took more than two before it could land is held for you. The count starts again only when CrewKite saw new work: a finished turn of yours that changed a file, or a part of your plan that merged. A side question, a message to a reviewer, a turn that did not finish or one that changed nothing starts no new count. Neither does a turn whose files CrewKite could not compare before and after. If you start the landing by hand, that landing gets its own two.
 
 A message you send in the thread ends a landing that runs. A side question does not, because it runs beside the thread and changes nothing.
 
 One set of limits covers a landing and all its repairs. A repair that is still running when the time is up starts no landing of its own. A usage stop on the thread still applies to every repair. A repair never moves work to another account of the same provider.
+
+### Spot checks
+
+With changes that merge by themselves you see the ones a gate held, and none of the ones the gates should have held. A spot check shows you a share of those too. Set it to 10 and each change has a chance of one in ten to wait for you. 1 means every change, and 0 means none.
+
+CrewKite draws after the last gate, right before the merge, so neither you nor a model knows earlier which change it will be. A picked change waits with its pull request open and all its checks done. Read it, then press Try again to merge it, or Keep out to leave it. More work in the thread does not free it. A change you start by hand is not drawn, because you had the chance to read it. What a repair wrote after that start is.
+
+The draw is by chance each time. With one in ten, ten changes can go by with none picked, or with three. A commit that takes in a base that moved is drawn again, so on a busy base a little more than the share waits. A spot check holds changes at the levels that merge, it does not count toward three changes in a row, and the way back of a bad merge goes without one.
 
 ## Stop, pause and undo
 
@@ -236,14 +250,109 @@ The rules themselves are in CrewKite's database, a file that every program of yo
 
 I pay for this with one confirmation per project at each start. A program could change the rules before you confirm them, so read the ones the question lists.
 
+## Rules from an organization
+
+A security team can set the loosest rules a computer allows. You can make your own tighter, and never looser. The Landing settings and `crewkite landing show` list what the organization set, and a save that goes past it names the rule.
+
+Three files make it work, in `/Library/Application Support/CrewKite` on macOS or `/etc/crewkite` on Linux:
+
+| File | What it holds |
+| --- | --- |
+| `organization.json` | The rules. |
+| `organization.sig` | An Ed25519 signature over the exact bytes of that file. |
+| `organization.pub` | The public key of the people who sign. |
+
+```json
+{
+  "version": 1,
+  "organization": "Acme Security",
+  "landing": {
+    "level": "merge",
+    "repositories": ["acme/*"],
+    "hold": ["src/auth", "infra"],
+    "dependencies": "known",
+    "nightPass": false,
+    "limits": { "perDay": 10, "spotCheck": 20 }
+  }
+}
+```
+
+With OpenSSL 3 the team makes a key once and signs each version of the rules:
+
+```sh
+openssl genpkey -algorithm ed25519 -out key.pem
+openssl pkey -in key.pem -pubout -out organization.pub
+openssl pkeyutl -sign -rawin -inkey key.pem -in organization.json -out organization.sig
+```
+
+`key.pem` stays with the team. The three other files go to each computer, the way the company installs any system file.
+
+| Rule | What it does |
+| --- | --- |
+| `level` | The furthest level: `off`, `branch`, `pull-request`, `merge` or `deploy`. |
+| `repositories` | Where changes may leave the computer to, as `acme/shop` or `acme/*`. Another host than github.com goes in front. |
+| `hold` | Paths that wait for the person, on top of their own. |
+| `sites` | The sites the checks may reach. |
+| `reviewer`, `tests`, `dependencies`, `scheduled` | The loosest choice, in the words `crewkite landing set` takes, with `true` or `false` for `scheduled`. |
+| `nightPass` | `false` lets nothing merge under a night pass. |
+| `limits` | `repairs`, `minutes`, `perDay`, `files` and `lines` at most, `usageLeft` at least, and `spotCheck` as the smallest share. |
+| `hooks` | A `push`, `merge` or `deploy` program with its `path` and `sha256`, asked before the person's own hook. |
+
+A rule that is left out limits nothing. CrewKite reads the files again at each step of a landing:
+
+- Every file, their folder and each folder above it has to belong to the administrator, with no write access for anyone else. A link counts as a mistake.
+- If one of the three files is missing, the signature does not fit, or the rules hold a name this version of CrewKite does not know, nothing lands on that computer. The settings say why. So the team tries a new version on one computer first, and updates CrewKite before it uses a new rule.
+- When new rules change what your own come to, a landing under way is held, and rules that merge need your yes again.
+- The record of each landing names the organization and the fingerprint of its rules.
+
+This holds back models, scripts and mistakes. A person who is an administrator of the computer can replace the files, and one who is not can still merge with `gh` or a copy of CrewKite they changed. For a rule that has to hold against people, use branch protection on GitHub. [Proposed ADR 0102](adr/0102-an-organization-signs-the-loosest-rules.md) records the decision.
+
+### The record in the organization's log
+
+Next to `landing` the rules can name a log of the organization:
+
+```json
+"log": { "url": "https://logs.acme.example/crewkite", "required": true }
+```
+
+CrewKite then posts every new line of [the record](#the-record) there, for every project on the computer. The settings show the host to the person, and say when lines have not arrived.
+
+- A post is a JSON list of up to 50 lines, in order. Each entry names the computer, the account on it, the project, the landing with the title of its thread, and holds the line as it stands in the record: the time, the state, the words, the evidence, its fingerprint and the one of the line before. It holds no source code and no messages.
+- Any answer from 200 to 299 counts as received. After any other answer, or none in ten seconds, CrewKite tries again, first after 30 seconds and later every 15 minutes, and after a restart too. So a line can arrive twice. Its `hash` tells.
+- The `previous` of a line is the `hash` of the line before it in that project. If one never arrives, the chain in the log shows the gap.
+- With `required` set to `true`, a merge waits until every line so far has arrived. The line that says the merge goes out follows right behind it. If that takes longer than the landing's minutes, the change waits for the person. Taking back a merge that broke the base does not wait.
+- The address is https, or http to a collector on the same computer. CrewKite sends no key, because every account on the computer can read the rules. If your log needs one, let a collector on the computer add it.
+- Lines from before the rules named the log stay on the computer.
+
+[Proposed ADR 0103](adr/0103-the-record-goes-to-the-organizations-log.md) records the decision.
+
+## The assembly line
+
+The Assembly line page shows every change of the projects where Landing is on, and the station it stands at. The rail lists the page once a project has a line, with the number of changes that wait for you.
+
+| Station | What happens there |
+| --- | --- |
+| Build | A model writes the change in its own copy of the project. |
+| Review | The reviewer of the crew reads the change and counts what it finds. |
+| Fix | What a review or a check found is fixed. |
+| Checks | The rules, the security station and the checks of the project hold the change or let it on. |
+| Queue | The pull request is open and waits for its turn. |
+| Merge | It is its turn. It merges once the checks on GitHub pass. |
+| Watch | The checks on the base run again with the change in it. |
+| Deploy | The workflow named in the rules runs on the merge. |
+
+A line ends where the level ends, so one that merges has no deploy station. A change that waits for you comes first, with the reason.
+
+Above the stations are the numbers for the last day, 7 days or 30 days: the changes in and out, right the first time, repaired, taken back and held, the time per change, and the tokens and API cost the clients reported. Right the first time means landed with no fix and held by no gate, of all changes that came to an end. A change that was picked for a spot check and merged as it was still counts as right the first time, and one you have yet to read has not come to an end. Point at a number to read what it counts. The page reads all of it from the threads and the record below, and writes nothing. [Proposed ADR 0100](adr/0100-the-assembly-line-is-read-from-the-records.md) has the reasons.
+
 ## The record
 
 Settings > Project > Landing lists the last landings with every step, the commit, the pull request and the reason a change was held. `crewkite landing log <project-id>` prints the same. The record outlives the thread and goes when you remove the project. The webhook posts an event when a change lands and when one is held.
 
 Lines also keep the evidence for a change, each at the step where it was true:
 
-- a fingerprint of the messages that asked for it, and the loop and its version when a loop did
-- the rules by their fingerprint, and the yes that let it merge: yours in the window, or the night pass and its end
+- a fingerprint of the messages that asked for it, and the loop and its version when a loop did, with the GitHub issue it took and who labelled it
+- the rules by their fingerprint, those of an organization by theirs, and the yes that let it merge: yours in the window, or the night pass and its end
 - the base commit, the models that wrote the change with their turns, and the review with its model and turn
 - the commit, the checks that passed on it, and the sites their sandbox reached
 - what the scanner said, with the tree it read and the fingerprint of the program

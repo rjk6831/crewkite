@@ -9,6 +9,7 @@ import {
 import { commandWords } from './checks.ts';
 import { GitHubRepositorySchema } from './github-effects.ts';
 import { SandboxLimitsSchema } from './sandbox.ts';
+import { webhookUrl } from './webhook.ts';
 
 // Landing takes a finished change to a branch, a pull request, a merge or a deploy without a
 // person in between. A project has no landing until the person sets one, and the policy lives in
@@ -31,6 +32,9 @@ export const LandingPathSchema = z
   .regex(/^[A-Za-z0-9_@+.,=(){}*?[\] -]+(?:\/[A-Za-z0-9_@+.,=(){}*?[\] -]+)*$/, 'Name a path.')
   .refine((value) => !value.split('/').includes('..'), 'A pattern stays inside the project.');
 
+/** The most patterns the person, or an organization, gives for one rule. */
+export const MAX_LANDING_PATHS = 64;
+
 /**
  * Whether a pattern names a kind of file, as `data/*.json` does and `data/**` does not. Only such
  * a pattern lets a kind of file CrewKite does not know land.
@@ -50,6 +54,11 @@ export const LandingLimitsSchema = z.strictObject({
   lines: z.number().int().min(1).max(20_000),
   /** The least percent a metered provider must have left before a repair turn starts on it. */
   usageLeft: z.number().int().min(0).max(90),
+  /**
+   * One change in this many waits for the person right before its merge, although every gate let it
+   * through. 0 for none and 1 for all.
+   */
+  spotCheck: z.number().int().min(0).max(100).default(0),
 });
 
 const remote = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/);
@@ -71,6 +80,7 @@ const hook = z.strictObject({
   sha256: hash.nullable(),
 });
 export type LandingHook = z.infer<typeof hook>;
+const signedHook = hook.extend({ sha256: hash });
 export const NO_LANDING_HOOKS = Object.freeze({ push: null, merge: null, deploy: null });
 
 /** What a change to the packages meets, tightest first. */
@@ -88,9 +98,9 @@ export const LandingPolicySchema = z
      */
     repository: GitHubRepositorySchema.nullable(),
     /** Where a change may land. Empty allows any path the fixed rules do not hold. */
-    allow: z.array(LandingPathSchema).max(64),
-    /** Paths that always wait for the person. */
-    hold: z.array(LandingPathSchema).max(64),
+    allow: z.array(LandingPathSchema).max(MAX_LANDING_PATHS),
+    /** Paths that always wait for the person: up to 64 of their own, and those of an organization. */
+    hold: z.array(LandingPathSchema).max(2 * MAX_LANDING_PATHS),
     /** Commands that must pass on the frozen change, on top of the thread's own checks. */
     checks: z
       .array(
@@ -149,7 +159,15 @@ export const DEFAULT_LANDING_POLICY: LandingPolicy = Object.freeze({
   tests: 'hold',
   dependencies: 'hold',
   scheduled: false,
-  limits: { repairs: 2, minutes: 60, perDay: 5, files: 40, lines: 1000, usageLeft: 20 },
+  limits: {
+    repairs: 2,
+    minutes: 60,
+    perDay: 5,
+    files: 40,
+    lines: 1000,
+    usageLeft: 20,
+    spotCheck: 0,
+  },
   workflow: null,
   hooks: NO_LANDING_HOOKS,
   scanner: null,
@@ -161,9 +179,15 @@ export const DEFAULT_LANDING_POLICY: LandingPolicy = Object.freeze({
  * What a release saved as a digest, a request or the rules of a landing, is compared with each.
  */
 export function landingPolicyForms(policy: LandingPolicy): object[] {
-  const { hooks, scanner, ...before } = policy;
+  const {
+    limits: { spotCheck, ...limits },
+    ...rest
+  } = policy;
+  if (spotCheck !== 0) return [policy];
+  const unchecked = { ...rest, limits };
+  const { hooks, scanner, ...before } = unchecked;
   const plain = scanner === null && LANDING_GATES.every((gate) => hooks[gate] === null);
-  return plain ? [policy, before] : [policy];
+  return [policy, unchecked, ...(plain ? [before] : [])];
 }
 
 /** The most repairs one change gets where changes merge by themselves. */
@@ -197,6 +221,63 @@ export function overFixedRules(policy: LandingPolicy): string | null {
   return null;
 }
 
+/** A repository on GitHub as `acme/shop`, or `acme/*` for all of an owner. Another host goes first. */
+export const OrganizationRepositorySchema = z
+  .string()
+  .regex(
+    /^(?:[a-zA-Z0-9][a-zA-Z0-9.-]{0,251}\/)?[a-zA-Z0-9_.-]{1,100}\/(?:\*|[a-zA-Z0-9_.-]{1,100})$/,
+  );
+
+/**
+ * The rules an organization signed for a computer. Each value is the loosest a person may set
+ * there, and a rule that is left out limits nothing. A name this version does not know makes the
+ * whole file unreadable, so no rule is passed over in silence.
+ */
+export const OrganizationRulesSchema = z.strictObject({
+  version: z.literal(1),
+  /** The name shown beside what it limits. */
+  organization: z
+    .string()
+    .max(80)
+    .regex(/^[\p{L}\p{N}](?:[\p{L}\p{N} .,&'()-]*[\p{L}\p{N}.)])?$/u),
+  landing: z
+    .strictObject({
+      level: LandingLevelSchema,
+      /** Where a change may leave the computer to. */
+      repositories: z.array(OrganizationRepositorySchema).max(64),
+      /** Paths that wait for the person, on top of their own. */
+      hold: z.array(LandingPathSchema).max(MAX_LANDING_PATHS),
+      sites: SandboxLimitsSchema.shape.sites,
+      reviewer: z.enum(['other-family', 'any']),
+      tests: z.enum(['hold', 'allow']),
+      dependencies: z.enum(LANDING_DEPENDENCIES),
+      scheduled: z.boolean(),
+      /** Whether changes may merge under a night pass. */
+      nightPass: z.boolean(),
+      limits: LandingLimitsSchema.partial(),
+      /** Programs that are asked before the person's own hooks. */
+      hooks: z.strictObject({ push: signedHook, merge: signedHook, deploy: signedHook }).partial(),
+    })
+    .partial(),
+  /** Where every line of the landing record goes, on top of the database here. */
+  log: z
+    .strictObject({
+      /** https, or http to a collector on this computer. */
+      url: z.string().refine((value) => webhookUrl(value) !== null, 'Give an https address.'),
+      /** Whether the lines so far have to be there before a merge. */
+      required: z.boolean().default(false),
+    })
+    .optional(),
+});
+export type OrganizationRules = z.infer<typeof OrganizationRulesSchema>;
+
+/** What CrewKite found of an organization on this computer. Nothing lands while it has a problem. */
+export const OrganizationReadSchema = z.union([
+  z.strictObject({ rules: OrganizationRulesSchema, digest: hash, problem: z.null() }),
+  z.strictObject({ rules: z.null(), digest: z.null(), problem: line }),
+]);
+export type OrganizationRead = z.infer<typeof OrganizationReadSchema>;
+
 /**
  * Whether `next` lets anything through that `now` does not. A lower level with everything else the
  * same never does, and neither does turning a rule back on. Anything this cannot tell counts as
@@ -213,6 +294,7 @@ export function landingLoosens(now: LandingPolicy, next: LandingPolicy): boolean
     now.allow.length === 0
       ? !next.allow.some(landingNamesKind)
       : next.allow.length > 0 && keeps(next.allow, now.allow);
+  const read = ({ limits: { spotCheck } }: LandingPolicy) => (spotCheck ? 1 / spotCheck : 0);
   const names = ({ repository }: LandingPolicy) =>
     repository && [repository.host, repository.owner, repository.name].join('/').toLowerCase();
   return !(
@@ -236,6 +318,7 @@ export function landingLoosens(now: LandingPolicy, next: LandingPolicy): boolean
     next.limits.files <= now.limits.files &&
     next.limits.lines <= now.limits.lines &&
     next.limits.usageLeft >= now.limits.usageLeft &&
+    read(next) >= read(now) &&
     (next.level !== 'deploy' || next.workflow === now.workflow) &&
     // A hook runs as the person, so setting one asks for as much as taking one away.
     LANDING_GATES.every((gate) => {
@@ -378,6 +461,8 @@ export const LandingSchema = z.strictObject({
     })
     .nullable()
     .default(null),
+  /** Every gate let it through, and it was picked to wait for the person before its merge. */
+  picked: z.boolean().default(false),
 });
 export type Landing = z.infer<typeof LandingSchema>;
 
@@ -385,6 +470,7 @@ export type Landing = z.infer<typeof LandingSchema>;
 export const LANDING_FACTS = [
   'request',
   'rules',
+  'organization',
   'yes',
   'base',
   'models',
@@ -453,6 +539,13 @@ export const LandingReadSchema = z.strictObject({
   unconfirmed: line.nullable(),
   /** The GitHub repository the remote names now, or null when it names none. */
   repository: GitHubRepositorySchema.nullable(),
+  /**
+   * The rules of an organization on this computer, or null. `policy` keeps to them already. An
+   * answer that an earlier release saved has neither this nor `logWaits`, and stays readable.
+   */
+  organization: OrganizationReadSchema.nullable().default(null),
+  /** Why lines of the record have not reached the organization's log yet, or null. */
+  logWaits: line.nullable().default(null),
   /** Why the remote no longer fits the rules, or null. Saving them again takes the remote as it is. */
   remoteMoved: line.nullable(),
   landings: z
