@@ -160,7 +160,7 @@ In Settings > Project > [Landing](docs/landing.md), choose where a finished chan
 
 A [night pass](docs/landing.md#at-night) keeps the approval for the projects and rules you pick if the controller restarts while the app stays open. You decide whether CrewKite can take back a merge that breaks the base. The project stays paused for you either way.
 
-Turn on [Captain](docs/adr/0088-captain-answers-from-a-board-and-waits-for-a-click.md) in Settings > App to see which threads need you across projects. The board uses the records on your computer. Asking a question sends a brief to the provider you pick. Every suggested action waits for your click.
+Turn on [Captain](docs/adr/0088-captain-answers-from-a-board-and-waits-for-a-click.md) in Settings > App to see which threads need you across projects. The board uses the records on your computer. Captain includes new projects unless you turn them off. Asking a question sends a [brief](docs/preview.md) to the provider you pick. A Local server can be on another computer on your network. Every suggested action waits for your click.
 
 #### New turns while away in 1.4.0
 

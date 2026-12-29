@@ -48,7 +48,7 @@ export function omittedLine({ omitted }: CaptainBoard): string | null {
 export const planLine = ({ plan }: CaptainThread): string | null =>
   plan && `${plan.done} of ${counted(plan.total, 'slice')} done`;
 
-/** Who a question goes to. A Local model keeps it on this computer. */
+/** Local can be a model server on another computer on the same network. */
 export const goesTo = (family: string): string =>
   family === 'local' ? 'your Local model' : familyName(family);
 
@@ -58,14 +58,16 @@ export function sentLine({ sent, selection }: CaptainTurn): string | null {
   return `Sent ${formatSize(sent.bytes)} about ${counted(sent.threads, 'thread')} to ${goesTo(selection.family)}`;
 }
 
-/** The line under the box, said before anything is sent. */
-export function askLine(board: CaptainBoard, family: string): string {
-  const what = board.threads.length
-    ? 'the list of threads and short quotes from them'
-    : 'the names of your projects';
+/** Settings has no board yet, so it describes the full brief. */
+export function askLine(board: CaptainBoard | null, family: string): string {
+  const what =
+    board?.threads.length === 0
+      ? 'project names'
+      : 'project and thread names, progress and short quotes';
+  const scope = `Each question sends ${goesTo(family)} a brief. It can include ${what}, provider allowances, recent questions and answers, and what you did with suggestions.`;
   return family === 'local'
-    ? `Each question gives your Local model ${what}. Nothing leaves this computer.`
-    : `Each question sends ${familyName(family)} ${what}, and counts toward your ${familyName(family)} usage.`;
+    ? `${scope} The Local server can be another computer on your network.`
+    : `${scope} Each question counts toward your ${familyName(family)} usage.`;
 }
 
 /** The questions an empty conversation offers. Picking one fills the box and sends nothing. */

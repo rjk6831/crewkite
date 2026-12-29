@@ -95,7 +95,14 @@ test('a question says who it goes to, and an answer what was sent', () => {
     /sends Anthropic .*quotes.*counts toward your Anthropic/,
   );
   assert.doesNotMatch(askLine(board([]), 'anthropic'), /quotes/);
-  assert.match(askLine(some, 'local'), /Nothing leaves this computer/);
+  const local = askLine(some, 'local');
+  assert.equal(askLine(null, 'local'), local);
+  assert.doesNotMatch(local, /Nothing leaves this computer/);
+  assert.match(local, /Local.*another computer on your network/);
+  for (const line of [local, askLine(board([]), 'anthropic')]) {
+    assert.match(line, /project.*names/);
+    assert.match(line, /allowances.*recent questions and answers.*suggestions/);
+  }
   assert.equal(
     sentLine(turn('openai', { threads: 1, bytes: 9216 })),
     'Sent 9 KB about 1 thread to OpenAI',

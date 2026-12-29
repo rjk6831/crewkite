@@ -4,7 +4,7 @@ import { Select } from '../select.tsx';
 import { modelChoices, SelectionFields } from '../settings/general-card.tsx';
 import type { ThreadSource } from '../thread/commands.ts';
 import { setCaptain } from './commands.ts';
-import { goesTo, keepLabel, keepLevels } from './model.ts';
+import { askLine, keepLabel, keepLevels } from './model.ts';
 import { useCaptainSettings } from './use-captain.ts';
 import '../thread/subagents.css';
 import './captain.css';
@@ -61,7 +61,7 @@ export function CaptainCard({
             <span className="st-name">Provider and model</span>
             <small className="st-hint">
               {family
-                ? `Each question sends ${goesTo(family)} your project and thread names, where each thread stands, short quotes from its last messages, what each provider has left and your recent questions here.`
+                ? askLine(null, family)
                 : 'Pick this first. Captain runs on this model alone, on the first account you signed in with.'}
             </small>
           </label>

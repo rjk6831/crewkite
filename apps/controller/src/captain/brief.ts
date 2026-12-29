@@ -99,7 +99,7 @@ function allowance(families: readonly ChatCatalogEntry[]): string[] {
     );
     const left =
       entry.family === 'local'
-        ? 'runs on this computer with no usage limit'
+        ? 'uses the connected model server with no provider allowance'
         : windows.join('; ') || 'no usage reading';
     return [`- ${familyName[entry.family]}: ${left}`];
   });
