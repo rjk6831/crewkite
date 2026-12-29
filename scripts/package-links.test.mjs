@@ -214,6 +214,13 @@ test('the packaged sandbox runtime loads from its own store, without the Windows
   ]);
   assert.deepEqual(readdirSync(linux.vendor).sort(), ['java-proxy-agent', 'seccomp']);
   assert.deepEqual(readdirSync(mac.vendor), ['java-proxy-agent']);
+  const windows = await stage('win32');
+  assert.deepEqual(readdirSync(windows.vendor), ['java-proxy-agent']);
+  // The installer needs room for the folder the person installs into.
+  for (const path of readdirSync(join(directory, 'win32'), { recursive: true })) {
+    const name = join('resources/app/runtime', path);
+    assert.ok(name.length <= 170, name);
+  }
   const { SandboxManager } = await import(pathToFileURL(linux.entry).href);
   assert.equal(typeof SandboxManager.wrapWithSandboxArgv, 'function');
 });
