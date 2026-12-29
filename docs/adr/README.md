@@ -84,11 +84,22 @@ Each record states one decision, the context that forced it, why I chose it and 
 | [0084](0084-a-thread-keeps-the-account-it-has-used.md) | Keep the account a thread has used on each provider | Proposed |
 | [0085](0085-windows-enforces-the-same-ownership.md) | Windows enforces the same ownership through its own mechanisms | Proposed |
 | [0086](0086-a-review-under-allow-all-reads-installed-packages.md) | Let a review under Allow all read installed packages | Proposed |
+| [0087](0087-a-change-lands-without-me-only-inside-rules-i-saved.md) | Land a change without me only inside rules I saved | Proposed |
+| [0088](0088-captain-answers-from-a-board-and-waits-for-a-click.md) | Captain answers from a board and waits for a click | Proposed |
 | [0089](0089-a-step-a-limit-cut-short-moves-to-the-next-provider.md) | Move a step a limit cut short to the next provider | Proposed |
 | [0090](0090-refuse-at-once-while-nobody-is-here.md) | Refuse at once while nobody is here | Proposed |
+| [0091](0091-run-the-nights-programs-in-one-sandbox.md) | Run the night's programs in one sandbox | Proposed |
+| [0092](0092-changes-of-a-project-merge-one-at-a-time.md) | The changes of a project merge one at a time | Proposed |
+| [0093](0093-one-pass-lets-changes-land-for-one-night.md) | One pass lets changes land for one night | Proposed |
+| [0094](0094-take-a-bad-merge-back-at-night.md) | A night pass lets CrewKite take its own bad merge back | Proposed |
+| [0095](0095-a-new-package-lands-when-github-knows-no-hole-in-it.md) | A new package lands when GitHub knows no hole in it | Proposed |
+| [0096](0096-each-line-of-the-record-carries-the-one-before-it.md) | Each line of the record carries the one before it | Proposed |
+| [0097](0097-my-own-programs-can-stop-a-landing.md) | My own programs can stop a landing | Proposed |
 | [0105](0105-hold-a-release-for-security-and-switch-off-what-is-not-ready.md) | Hold a release for security and switch off what is not ready | Accepted |
 | [0106](0106-start-google-and-grok-under-rules-of-crewkite-at-night.md) | Start Google and Grok under rules of CrewKite at night | Proposed |
 | [0107](0107-use-a-projects-own-settings-after-a-yes.md) | Use a project's own settings after a yes | Proposed |
+| [0108](0108-a-scanner-reads-each-change-before-it-merges.md) | A scanner reads each change before it merges | Proposed |
+| [0109](0109-work-on-the-same-files-waits.md) | Work on the same files waits before it is written | Proposed |
 
 ## Writing a new record
 

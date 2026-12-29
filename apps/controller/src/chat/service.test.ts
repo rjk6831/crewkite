@@ -78,6 +78,7 @@ import {
   agentEvents,
   apiConnection,
   assignConnection,
+  awayFor,
   chat,
   checkCopy,
   editingAdapter,
@@ -7013,6 +7014,27 @@ test('remove project deletes its threads, records and base refs and leaves its f
   const endedAt = clock.now();
   const task = store.get('task', taskId) as Task;
   const projectId = task.projectId;
+  // Two projects can share a folder name. Only one of them leaves the morning report.
+  const time = awayFor();
+  time.on(thread);
+  time.leave(1);
+  time.back();
+  const night = store.away();
+  assert.ok(night);
+  const other = `prj_${'3'.repeat(26)}`;
+  const changes = [projectId, other].map((project, index) => ({
+    landingId: `lnd_${String(index).repeat(26)}`,
+    taskId: index === 0 ? taskId : `tsk_${'3'.repeat(26)}`,
+    project,
+    title: 'Check the order total',
+    at: endedAt,
+    state: 'held' as const,
+    takenBack: false,
+    line: 'The checks failed on main.',
+    url: null,
+  }));
+  const stops = changes.map(({ project, at, line }) => ({ project, at, reason: line }));
+  const report = { changes, moreChanges: 0, stops };
   store.db
     .prepare(
       `UPDATE chat_turns SET body=json_set(body,'$.groups',json('[${group}]')) WHERE task_id=?`,
@@ -7033,6 +7055,8 @@ test('remove project deletes its threads, records and base refs and leaves its f
     },
   });
   store.transaction(() => {
+    store.put('project', other, 0, { id: other, name: 'demo-shop', revision: 0 });
+    store.setAway(night, report);
     store.db
       .prepare('INSERT INTO project_paths(project_id,path) VALUES (?,?)')
       .run(projectId, root);
@@ -7114,6 +7138,7 @@ test('remove project deletes its threads, records and base refs and leaves its f
     ],
   );
   assert.ok(store.get('task', taskId));
+  assert.deepEqual(store.awayChanges(night), report);
   store.transaction(() =>
     store.db.prepare("DELETE FROM entities WHERE kind='task' AND id=?").run(legacy.id),
   );
@@ -7152,6 +7177,12 @@ test('remove project deletes its threads, records and base refs and leaves its f
   // Keep the reading floor even for a deleted thread's usage row or a turn from before the log.
   const reopened = new Store(join(dirname(root), 'state.sqlite'));
   try {
+    assert.deepEqual(reopened.away(), night);
+    assert.deepEqual(reopened.awayChanges(night), {
+      changes: [changes[1]],
+      moreChanges: 0,
+      stops: [stops[1]],
+    });
     assert.equal(reopened.readingFloor('openai'), built.endedAt);
     assert.equal(reopened.readingFloor('anthropic'), endedAt);
     assert.equal(reopened.readingFloor('google'), null);

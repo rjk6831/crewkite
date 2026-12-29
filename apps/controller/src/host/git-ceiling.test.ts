@@ -75,6 +75,20 @@ test('a repository lookup from a scratch copy under a repository finds none with
   // A copy that carries its own repository is still found.
   execFileSync('git', ['init', '--quiet', copy]);
   assert.equal(resolve(lookup(withGitCeiling(clean, copy))), copy);
+  // Naming a repository that is not there keeps Git from reading the copy's own.
+  const none = join(root, 'no-repository');
+  assert.throws(() => lookup(withGitCeiling(clean, copy, none)));
+  execFileSync('git', [
+    'config',
+    '--file',
+    join(copy, '.git', 'config'),
+    'alias.look',
+    '!echo ran',
+  ]);
+  const look = (env: NodeJS.ProcessEnv) =>
+    execFileSync('git', ['look'], { cwd: copy, env, encoding: 'utf8', stdio: 'pipe' });
+  assert.equal(look(withGitCeiling(clean, copy)), 'ran\n');
+  assert.throws(() => look(withGitCeiling(clean, copy, none)));
 });
 
 test('a parent folder with the path separator in its name is refused with a plain line', (t) => {
@@ -96,6 +110,13 @@ test('a copy laid out as a repository starts no client, since Git would run what
   const copy = temporary(t);
   execFileSync('git', ['init', '--quiet', '--bare', copy]);
   assert.throws(() => withGitCeiling({}, copy), GitCeilingError);
+  // With a repository named that is not there, Git reads neither the copy nor its settings.
+  execFileSync('git', ['config', '--file', join(copy, 'config'), 'alias.look', '!echo ran']);
+  const clean = { PATH: process.env.PATH ?? '', HOME: copy, GIT_CONFIG_NOSYSTEM: '1' };
+  const look = (env: NodeJS.ProcessEnv) =>
+    execFileSync('git', ['look'], { cwd: copy, env, encoding: 'utf8', stdio: 'pipe' });
+  assert.equal(look(clean), 'ran\n');
+  assert.throws(() => look(withGitCeiling(clean, copy, join(copy, 'no-repository'))));
   rmSync(join(copy, 'HEAD'));
   assert.doesNotThrow(() => withGitCeiling({}, copy));
 });

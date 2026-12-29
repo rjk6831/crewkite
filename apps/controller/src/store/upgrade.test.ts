@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -49,9 +50,21 @@ function dump(db: DatabaseSync) {
       .map((value) => value.row as string)
       .sort();
   }
-  return { version: db.prepare('PRAGMA user_version').get()?.user_version, tables };
+  const version = db.prepare('PRAGMA user_version').get()?.user_version;
+  assert(typeof version === 'number');
+  return { version, tables };
 }
 type Dump = ReturnType<typeof dump>;
+
+function inventory(home: string) {
+  return readdirSync(home)
+    .sort()
+    .map((name) => ({
+      name,
+      mode: statSync(join(home, name)).mode,
+      bytes: readFileSync(join(home, name)),
+    }));
+}
 
 const metadata = (db: DatabaseSync) =>
   db
@@ -68,6 +81,12 @@ function migrationsThrough(directory: string, version: number) {
       copyFileSync(join(migrations, file), join(folder, file));
   return folder;
 }
+
+/** The same, for a folder that may be there already. */
+const migrationsThroughOnce = (directory: string, version: number) =>
+  existsSync(join(directory, `migrations-${version}`))
+    ? join(directory, `migrations-${version}`)
+    : migrationsThrough(directory, version);
 
 // A home as a release left it: that release's migrations and the rows a day of use writes.
 // `rows` adds what depends on the release's own schema.
@@ -198,23 +217,15 @@ test('0.1.0 refuses a 0.1.0 home once it is upgraded, and writes nothing to it',
     store.close();
   }
   const home = join(directory, 'home');
-  const inventory = () =>
-    readdirSync(home)
-      .sort()
-      .map((name) => ({
-        name,
-        mode: statSync(join(home, name)).mode,
-        bytes: readFileSync(join(home, name)),
-      }));
-  const before = inventory();
+  const before = inventory(home);
   assert.throws(
     () => assertSchemaCompatibility(database, join(directory, 'migrations-21')),
     /^Error: The database needs a newer controller\.$/,
   );
-  assert.deepEqual(inventory(), before);
+  assert.deepEqual(inventory(home), before);
 });
 
-test('a schema 22 home upgrades to the current schema with every table byte for byte and its twenty-eight new tables empty', (t) => {
+test('a schema 22 home upgrades to the current schema with every table byte for byte and its thirty-four new tables empty', (t) => {
   // At schema 22, migrations 001 to 022, metadata rows carry a settlement and launches carry an
   // identity. Migrations 023 to 025 add tables and then columns to two of them, 026 adds the
   // tables for recipes, schedules, runs and results, 028 adds a column and an index, 029 adds
@@ -251,6 +262,8 @@ test('a schema 22 home upgrades to the current schema with every table byte for 
         'api_budget_cap',
         'api_budgets',
         'api_spend',
+        'captain_settings',
+        'captain_turns',
         'chat_plan_slices',
         'connection_assignments',
         'connection_sign_ins',
@@ -261,6 +274,10 @@ test('a schema 22 home upgrades to the current schema with every table byte for 
         'design_system_versions',
         'design_systems',
         'effect_ledger',
+        'landing_events',
+        'landing_pauses',
+        'landing_policies',
+        'landings',
         'plan_graphs',
         'recipe_folders',
         'recipe_runs',
@@ -771,3 +788,109 @@ test('a 1.1.2 home that saved a held turn is refused by 1.1.2, and its copy from
     again.close();
   }
 });
+
+// A write to GitHub in every state, as schema 39 and 40 keep it.
+const EFFECTS = (['applied', 'refused', 'unknown'] as const)
+  .map(
+    (state, index) => `
+      INSERT INTO remote_effects(id, task_id, kind, state, body, created_at, updated_at, process_group)
+        VALUES ('rfx_${index}', 'tsk_rounding', '${index === 2 ? 'push' : 'merge'}', '${state}',
+          '{"id":"rfx_${index}"}', '${at}', '${at}', ${index === 2 ? 4711 : 'NULL'});`,
+  )
+  .join('');
+
+for (const [from, steps] of [
+  [39, [42]],
+  [39, [40, 42]],
+  [40, [42]],
+  [39, [43]],
+  [40, [43]],
+  [40, [42, 43]],
+] as const)
+  test(`a schema ${from} home reaches ${steps.join(' and then ')} with every row intact and nothing turned on`, (t) => {
+    const { directory, database, before } = releasedHome(t, from, EFFECTS);
+    assert.equal(before.version, from);
+    const copies = [before];
+    const store = new Store(database);
+    try {
+      for (const step of steps) {
+        store.applyMigrations(migrationsThroughOnce(directory, step));
+        if (step !== steps.at(-1)) copies.push(dump(store.db));
+      }
+      const after = dump(store.db);
+      assert.equal(after.version, steps.at(-1));
+      // The writes to GitHub move to a new table for one more kind, and come out as they were.
+      assertIntact(before, after);
+      assert.equal(after.tables.remote_effects.length, 3);
+      for (const table of [
+        ...['captain_settings', 'captain_turns', 'landing_policies'],
+        ...['landings', 'landing_events', 'landing_pauses'],
+      ])
+        assert.deepEqual(after.tables[table], [], table);
+      // Both indexes are back: one unknown write of a kind still holds its place in a thread.
+      const write = (id: string, kind: string, task = 'tsk_rounding') =>
+        store.db
+          .prepare('INSERT INTO remote_effects VALUES (?, ?, ?, ?, ?, ?, ?, NULL)')
+          .run(id, task, kind, 'sent', '{}', at, at);
+      assert.throws(() => write('rfx_8', 'push'), /UNIQUE/);
+      assert.throws(() => write('rfx_8', 'pr-open', 'tsk_gone'), /FOREIGN KEY/);
+      write('rfx_9', 'dispatch');
+      assert.deepEqual(store.db.prepare('PRAGMA foreign_key_check').all(), []);
+    } finally {
+      store.close();
+    }
+    // A single start at schema 40 must leave the copy from 40, even when it crosses 42.
+    const home = dirname(database);
+    const untouched = inventory(home);
+    assert.deepEqual(
+      untouched.map(({ name }) => name).filter((name) => name.includes('.before-v')),
+      [from, ...steps.slice(0, -1)].map((version) => `state.sqlite.before-v${version}.sqlite`),
+    );
+    for (const saved of copies) {
+      const back = join(directory, `back-${saved.version}.sqlite`);
+      copyFileSync(`${database}.before-v${saved.version}.sqlite`, back);
+      const previous = migrationsThroughOnce(directory, saved.version);
+      assertSchemaCompatibility(back, previous);
+      const copy = new Store(back);
+      try {
+        copy.applyMigrations(previous);
+        assert.deepEqual(dump(copy.db), saved);
+      } finally {
+        copy.close();
+      }
+    }
+    for (const version of steps.at(-1) === 43 ? [39, 40, 42] : [39, 40])
+      assert.throws(
+        () => assertSchemaCompatibility(database, migrationsThroughOnce(directory, version)),
+        /^Error: The database needs a newer controller\.$/,
+      );
+    assert.deepEqual(inventory(home), untouched);
+  });
+
+// Before they had their numbers, my own trial builds gave Captain 040 and Landing 041. Such a home
+// is not upgraded by guesswork. It is refused, and keeps every row.
+for (const [version, own] of [
+  [40, ['041-captain.sql']],
+  [41, ['041-captain.sql', '042-landing.sql']],
+] as const)
+  test(`a home of a trial build at schema ${version} is refused and keeps every row`, (t) => {
+    const { directory, database } = releasedHome(t, 39, EFFECTS);
+    const trial = migrationsThrough(directory, 38);
+    copyFileSync(join(migrations, '039-solo-review.sql'), join(trial, '039-solo-review.sql'));
+    own.forEach((file, index) => {
+      copyFileSync(join(migrations, file), join(trial, `0${40 + index}${file.slice(3)}`));
+    });
+    const store = new Store(database);
+    try {
+      store.applyMigrations(trial);
+      store.db.exec(`INSERT INTO captain_settings VALUES (1, '{"trial":true}')`);
+      const before = dump(store.db);
+      assert.equal(before.version, version);
+      for (let start = 0; start < 2; start++) {
+        assert.throws(() => store.applyMigrations(migrations), /already exists/);
+        assert.deepEqual(dump(store.db), before);
+      }
+    } finally {
+      store.close();
+    }
+  });

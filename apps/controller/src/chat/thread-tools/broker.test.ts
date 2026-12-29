@@ -195,3 +195,58 @@ test('a turn that asks for it gets a server name no other server can have', asyn
     await broker.close();
   }
 });
+
+test('only a turn with a runner gets run_command, and its commands run one at a time', async (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'crewkite-run-command-'));
+  const broker = new ThreadToolsBroker({ home });
+  await broker.start();
+  t.after(async () => {
+    await broker.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const hello = (server: { args: readonly string[] }) => ({
+    thread: fixtureThread,
+    token: server.args[server.args.indexOf('--token') + 1],
+  });
+  const reader = fixtureReader();
+  const plain = broker.mint({ taskId: fixtureThread, turnId: fixtureTurn, reader });
+  const call = { id: 1, tool: 'run_command', args: { command: 'true' } };
+  assert.deepEqual(await exchange(broker.socketPath, hello(plain), [call]), {
+    hello: { ok: true },
+    replies: [{ id: 1, error: 'This turn has no run_command.' }],
+    closed: false,
+  });
+
+  const log: string[] = [];
+  const night = broker.mint({
+    taskId: fixtureThread,
+    turnId: 'trn_01M51M322B2AEBXD9MA74CBCFQ',
+    reader,
+    run: async (command) => {
+      log.push(`start ${command}`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      log.push(`end ${command}`);
+      if (command === 'throw') throw new Error(`${home} went away`);
+      return { ok: command === 'pass', text: `exit of ${command}` };
+    },
+  });
+  const seen = await exchange(broker.socketPath, hello(night), [
+    { id: 1, tool: 'run_command', args: { command: 'pass' } },
+    { id: 2, tool: 'run_command', args: { command: 'fail' } },
+    { id: 3, tool: 'run_command', args: { command: 'throw' } },
+    { id: 4, tool: 'run_command', args: { command: '' } },
+    { id: 5, tool: 'run_command', args: { command: 'pass', cwd: '/' } },
+  ]);
+  assert.deepEqual(seen.hello, { ok: true, run: true });
+  assert.deepEqual(seen.replies, [
+    { id: 1, result: 'exit of pass' },
+    { id: 2, error: 'exit of fail' },
+    { id: 3, error: 'The command could not run.' },
+    { id: 4, error: 'The arguments do not match run_command.' },
+    { id: 5, error: 'The arguments do not match run_command.' },
+  ]);
+  assert.deepEqual(
+    log,
+    ['pass', 'fail', 'throw'].flatMap((command) => [`start ${command}`, `end ${command}`]),
+  );
+});

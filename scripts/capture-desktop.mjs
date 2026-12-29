@@ -10,6 +10,7 @@
 //   pnpm build && node scripts/capture-desktop.mjs <output-dir> setup [name-prefix]
 //   pnpm build && node scripts/capture-desktop.mjs <output-dir> settings [name-prefix]
 //   pnpm build && node scripts/capture-desktop.mjs <output-dir> graphs [name-prefix]
+//   pnpm build && node scripts/capture-desktop.mjs <output-dir> captain [name-prefix]
 //
 // Needs the Playwright Chromium build: `pnpm exec playwright install chromium` once per machine,
 // or CREWKITE_CHROMIUM set to an installed Chrome. Writes thread.png (dark) and settings.png (dark)
@@ -33,7 +34,8 @@
 // chart of a running plan, a stopped plan and a plan running in Manual in the thread, and the
 // running plan full size with its live state, in dark and light, at 1440 by 900 and at the
 // smallest window. With the inspector open at the smallest window the thread's chart is at its
-// narrowest.
+// narrowest. The captain mode writes every state of the Captain page and its settings card, off
+// and on, in dark and light, at 1440 by 900 and at the smallest window.
 import { mkdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -1476,6 +1478,83 @@ const touchedNarrow = [
   'role-api-billing-assigned',
 ];
 
+// The Captain page's named states. Off, nothing in the rail names it, and Settings turns it on.
+const captain =
+  (step = async () => {}) =>
+  async (page) => {
+    await page.getByRole('button', { name: 'Captain', exact: true }).click();
+    await page.getByRole('region', { name: 'Every project' }).waitFor();
+    await step(page);
+  };
+const suggested = (page, name) => page.getByRole('region', { name });
+const captainStates = [
+  ['settings-off', 'settings', (page) => settingsTab(page, 'Captain')],
+  [
+    'settings-on',
+    'captain-empty',
+    async (page) => {
+      await settingsTab(page, 'Captain');
+      await page.getByRole('switch', { name: 'docs-site' }).click();
+    },
+  ],
+  ['empty', 'captain-empty', captain()],
+  ['answer', 'captain-answer', captain()],
+  [
+    'unsent',
+    'captain-answer',
+    async (page) => {
+      await settingsTab(page, 'Captain');
+      await page.getByRole('switch', { name: 'docs-site' }).click();
+      await captain(async () => {
+        await page.getByText('Captain no longer sends this one').scrollIntoViewIfNeeded();
+      })(page);
+    },
+  ],
+  ['running', 'captain-running', captain()],
+  ['limit', 'captain-limit', captain()],
+  ['held', 'captain-held', captain()],
+  [
+    'moved',
+    'captain-moved',
+    captain(async (page) => {
+      const card = suggested(page, 'Message to Move webhooks to the new queue');
+      await card.getByRole('button', { name: 'Send', exact: true }).click();
+      await card.getByRole('button', { name: 'Send anyway' }).waitFor();
+      await card.scrollIntoViewIfNeeded();
+    }),
+  ],
+  [
+    'sent',
+    'captain-answer',
+    captain(async (page) => {
+      const card = suggested(page, 'Message to Move webhooks to the new queue');
+      await card.getByRole('button', { name: 'Send', exact: true }).click();
+      await card.getByText('Sent', { exact: true }).waitFor();
+      await suggested(page, 'Retry failed invoice emails')
+        .getByRole('button', { name: 'Dismiss' })
+        .click();
+      await card.scrollIntoViewIfNeeded();
+    }),
+  ],
+  [
+    'started',
+    'captain-answer',
+    captain(async (page) => {
+      await page.getByRole('button', { name: 'Open in New thread' }).click();
+      await page.getByRole('textbox', { name: 'Message' }).waitFor();
+    }),
+  ],
+  [
+    'asked',
+    'captain-empty',
+    captain(async (page) => {
+      await page.getByRole('button', { name: 'What needs me first, and why?' }).click();
+      await page.keyboard.press('Enter');
+      await page.getByRole('button', { name: 'Open in New thread' }).waitFor();
+    }),
+  ],
+];
+
 // The Recipes page's named states. Each opens the page from the rail and then takes its step.
 const openRecipes = (page) => page.getByRole('button', { name: 'Recipes', exact: true }).click();
 const recipe =
@@ -1748,6 +1827,7 @@ const settled = async (page) =>
 const settingsSections = [
   ['app-providers', 'provider-fresh', tabShot('Providers')],
   ['app-crews', 'settings', tabShot('Crews')],
+  ['app-captain', 'settings', tabShot('Captain')],
   ['app-rules', 'settings', tabShot('Rules')],
   ['app-tools', 'settings', tabShot('Tools')],
   ['app-general', 'settings', tabShot('General')],
@@ -1989,7 +2069,8 @@ try {
     mode === 'recipes' ||
     mode === 'setup' ||
     mode === 'settings' ||
-    mode === 'graphs'
+    mode === 'graphs' ||
+    mode === 'captain'
   ) {
     // The Recipes page turns to one column under 960, so its narrow shots sit below that.
     const [states, narrow, small] =
@@ -2001,11 +2082,13 @@ try {
             ? [settingsStates, settingsSections.map(([name]) => name), { width: 1080, height: 700 }]
             : mode === 'graphs'
               ? [graphStates, graphStates.map(([name]) => name), { width: 1080, height: 700 }]
-              : [touched, touchedNarrow, { width: 1080, height: 700 }];
+              : mode === 'captain'
+                ? [captainStates, captainStates.map(([name]) => name), { width: 1080, height: 700 }]
+                : [touched, touchedNarrow, { width: 1080, height: 700 }];
     const sizes = [
       ['', { width: 1440, height: 900 }],
       // The settings mode's small size is the smallest window the app allows, and its names say so.
-      [mode === 'settings' || mode === 'graphs' ? 'smallest-' : 'narrow-', small],
+      [['settings', 'graphs', 'captain'].includes(mode) ? 'smallest-' : 'narrow-', small],
       // The smallest window the app allows keeps the list beside a one-column recipe.
       ...(mode === 'recipes' || mode === 'setup'
         ? [['smallest-', { width: 1080, height: 700 }]]

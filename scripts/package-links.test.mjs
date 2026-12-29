@@ -4,6 +4,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -16,9 +17,11 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { cliRendererModules } from './cli-runtime.ts';
 import { copyPackagePayload } from './package.mjs';
 import { copyRuntimeStore } from './runtime-packages.ts';
+import { SANDBOX_RUNTIME, stageSandboxRuntime } from './sandbox-runtime.ts';
 
 // Windows gives a link's target back with its own slashes.
 const link = (path) => readlinkSync(path).split(sep).join('/');
@@ -177,4 +180,40 @@ test('runtime package aliases stay contained after copying and relocation', asyn
   const modules = cliRendererModules(join(import.meta.dirname, '..'));
   assert(modules.includes('apps/desktop/src/renderer/thread/thread-state.ts'));
   assert(!modules.some((path) => path.endsWith('.tsx') || path.endsWith('/source.ts')));
+});
+
+test('the packaged sandbox runtime loads from its own store, without the Windows programs', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'crewkite-sandbox-store-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const stage = async (platform) => {
+    const runtime = join(directory, platform);
+    mkdirSync(runtime);
+    writeFileSync(join(runtime, 'package.json'), '{}');
+    const copied = await stageSandboxRuntime({
+      source: join(import.meta.dirname, '..'),
+      runtime,
+      platform,
+      budget: {
+        deadline: Date.now() + 60_000,
+        now: Date.now,
+        maximumEntries: 10_000,
+        maximumBytes: 1 << 26,
+      },
+    });
+    assert(copied.every((item) => readFileSync(item.license, 'utf8').length > 0));
+    const entry = createRequire(join(runtime, 'package.json')).resolve(SANDBOX_RUNTIME);
+    return { copied, entry, vendor: join(dirname(entry), '../vendor') };
+  };
+  const [linux, mac] = await Promise.all([stage('linux'), stage('darwin')]);
+  assert.deepEqual(linux.copied.map((item) => item.name).sort(), [
+    '@anthropic-ai/sandbox-runtime',
+    '@pondwader/socks5-server',
+    'commander',
+    'node-forge',
+    'zod',
+  ]);
+  assert.deepEqual(readdirSync(linux.vendor).sort(), ['java-proxy-agent', 'seccomp']);
+  assert.deepEqual(readdirSync(mac.vendor), ['java-proxy-agent']);
+  const { SandboxManager } = await import(pathToFileURL(linux.entry).href);
+  assert.equal(typeof SandboxManager.wrapWithSandboxArgv, 'function');
 });

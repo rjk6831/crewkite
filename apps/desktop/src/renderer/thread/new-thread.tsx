@@ -10,7 +10,7 @@ import {
   type WorkspaceState,
 } from '@crewkite/contracts';
 import { Folder, PanelRight } from 'lucide-react';
-import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createRef, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { familyName } from '../components.tsx';
 import { catalogForRole } from '../settings/connection-view.ts';
 import {
@@ -122,10 +122,18 @@ function taskPayload(projectId: string, message: string, names: readonly string[
   };
 }
 
+// Captain can cover this draft while its first send is in flight. Only the composer needs paths.
+export const newThreadDraft = (key: number) => ({
+  key,
+  created: createRef<Task>(),
+  files: { attached: false, pending: 0 },
+  sendGate: draftSendGate(),
+});
+
 export function NewThread({
   source,
   createTask,
-  created,
+  draftState: { created, files: draftFiles, sendGate },
   projects,
   projectId,
   onProject,
@@ -140,7 +148,7 @@ export function NewThread({
   refresh,
 }: {
   source: ThreadSource;
-  created: RefObject<Task | null>;
+  draftState: ReturnType<typeof newThreadDraft>;
   createTask: (
     input: DesktopCommand,
   ) => Promise<{ outcome: string; entity?: unknown; reason?: string; next?: string }>;
@@ -166,7 +174,6 @@ export function NewThread({
   // The side panel can edit the draft until the first message goes through.
   const [draft, setDraft] = useState<DraftSettings>(() => draftSettings());
   const pending = useMemo(() => draftThread(draft), [draft]);
-  const [sendGate] = useState(draftSendGate);
   const [sending, setSending] = useState(false);
   const [finished, setFinished] = useState<FirstSend | null>(null);
   useEffect(() => {
@@ -362,6 +369,7 @@ export function NewThread({
         </div>
         <Composer
           ref={composer}
+          draftFiles={draftFiles}
           source={source}
           taskId={null}
           thread={pending}

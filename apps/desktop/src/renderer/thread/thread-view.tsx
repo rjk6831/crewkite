@@ -18,6 +18,7 @@ import {
 import { familyName } from '../components.tsx';
 import { ExtensionThreadActions } from '../extension-slots.tsx';
 import { PlanGraph } from '../graphs/graph-chart.tsx';
+import { LandingStrip } from '../landing/landing-strip.tsx';
 import { provide } from '../palette/actions.ts';
 import { ShareDialog } from '../palette/share-dialog.tsx';
 import {
@@ -856,6 +857,12 @@ function ThreadBody({
             side={sideRow}
             onResolve={resolve}
             onOpenChanges={openChanges}
+          />
+          <LandingStrip
+            source={source}
+            taskId={task.id}
+            landing={thread?.landing}
+            busy={activeTurn !== null}
           />
           <QueuedList
             queued={queued ?? []}

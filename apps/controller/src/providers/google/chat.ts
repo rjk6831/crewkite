@@ -29,6 +29,7 @@ import { fileInScratch } from '../../chat/read-only-command.ts';
 import { SubagentTracker } from '../../chat/subagents.ts';
 import { editPathValues } from '../../chat/thread-reader.ts';
 import {
+  RUN_COMMAND,
   THREAD_TOOLS,
   THREAD_TOOLS_SERVER,
   type ThreadToolsServer,
@@ -668,8 +669,8 @@ type Call = {
   title: string | null;
   /** The kind as the agent names it. */
   said: ChatToolKind;
-  /** The call is for a tool of CrewKite's own server. */
-  own: boolean;
+  /** The tool of CrewKite's own server the call names, or null. */
+  own: string | null;
   rawInput: unknown;
   target: EditTarget;
   denied: boolean;
@@ -709,13 +710,16 @@ export function googleChatAdapter(deps: {
       // can carry it. A plain `crewkite` could be another server, or the start of its name.
       const server =
         minted.server && minted.server.name !== THREAD_TOOLS_SERVER ? minted.server.name : null;
-      const ownTool = ({ name, rawInput }: ToolUpdate) => {
-        if (!server) return false;
+      const ownTools = [...Object.keys(THREAD_TOOLS), ...(request.sandboxed ? [RUN_COMMAND] : [])];
+      const ownTool = ({ name, rawInput }: ToolUpdate): string | null => {
+        if (!server) return null;
         const { ServerName, ToolName } = fields(rawInput);
-        return Object.keys(THREAD_TOOLS).some((tool) =>
-          name === SERVER_TOOL
-            ? ServerName === server && ToolName === tool
-            : name === `mcp_${server}_${tool}`,
+        return (
+          ownTools.find((tool) =>
+            name === SERVER_TOOL
+              ? ServerName === server && ToolName === tool
+              : name === `mcp_${server}_${tool}`,
+          ) ?? null
         );
       };
       const now = request.now ?? Date.now;
@@ -1056,9 +1060,9 @@ export function googleChatAdapter(deps: {
         let call = calls.get(update.toolCallId);
         const fresh = !call;
         const previous = call ?? prior;
-        const own = call?.own || ownTool(observed);
+        const own = call?.own ?? ownTool(observed);
         const said = update.kind ? toolKind(update.kind) : (call?.said ?? prior?.kind ?? 'other');
-        const kind = own ? 'other' : said;
+        const kind = own === RUN_COMMAND ? 'command' : own ? 'other' : said;
         const target = editTarget(scratch, observed, kind, previous);
         if (!call) {
           closeItem();
@@ -1171,7 +1175,7 @@ export function googleChatAdapter(deps: {
           }
           ranUnasked(call.kind);
         }
-        if (outcome === 'ok' && phase === 'turn')
+        if (outcome === 'ok' && !call.own && phase === 'turn')
           if (call.kind === 'command') otherDone('command');
           // A read that names no file, such as one of a list, asks nothing.
           else if (call.kind === 'read' && (call.paths.size || call.outside)) otherDone('read');
@@ -1442,8 +1446,8 @@ export function googleChatAdapter(deps: {
           childCards.add(call.id);
           if (call.title) subagents.update(child, child, { action: call.title });
         }
-        // CrewKite's own tools read this thread, and at night the client asks before each read too.
-        // One in the copy needs nobody, so the thread shows no question.
+        // CrewKite's own tools read this thread or run a command in its sandbox. At night the client
+        // asks before each read too, and one in the copy needs nobody. The thread shows no question.
         const reads = atNight && call.kind === 'read' && mayRead(asked, parsed.data.sessionId);
         if (ownTool(asked) || reads) {
           if (reads) allow('read');
@@ -1898,7 +1902,11 @@ export function googleChatAdapter(deps: {
               // The client keeps its own tmp folder here, so this is the private work folder
               // and the session working directory below is the scratch copy.
               directory: request.work.directory,
-              environment: withGitCeiling(environment, request.scratch.directory),
+              environment: withGitCeiling(
+                environment,
+                request.scratch.directory,
+                request.noRepository,
+              ),
               added,
               lifecycle: launch.lifecycle ?? noJournal,
               timeoutMs: Math.min(maximumTurnMs, Math.max(2000, timeout)),

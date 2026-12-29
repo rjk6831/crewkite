@@ -1,8 +1,9 @@
-import { globSync } from 'node:fs';
+import { appendFileSync, globSync } from 'node:fs';
 import { isAbsolute, relative } from 'node:path';
 import { finished } from 'node:stream/promises';
 import { run } from 'node:test';
 import { spec } from 'node:test/reporters';
+import { outcomeOf, sandboxOutcomes, sandboxRequired } from './sandbox-cases.mjs';
 import { byWeight, shardFiles } from './test-shards.mjs';
 
 const found = globSync(
@@ -58,9 +59,35 @@ const progress = (phase, data) => {
 // Execution events remain live while the ordered report waits for an earlier file.
 tests.on('test:dequeue', (data) => progress('start', data));
 tests.on('test:complete', (data) => progress('complete', data));
+/** How each test at the top of its file ended. */
+const results = new Map();
+tests.on('test:complete', (data) => {
+  if (data.nesting !== 0 || typeof data.file !== 'string') return;
+  const file = relative(process.cwd(), data.file).replaceAll('\\', '/');
+  if (!results.has(file)) results.set(file, new Map());
+  results.get(file).set(data.name, outcomeOf(data));
+});
 tests.on('test:summary', ({ success }) => {
   if (!success) process.exitCode = 1;
 });
 const report = tests.compose(spec);
 report.pipe(process.stdout);
 await finished(report);
+
+// A skip counts as a success above. Where the real sandbox has to be proven, it is a failure.
+const outcomes = sandboxRequired() ? sandboxOutcomes(files, results) : [];
+if (outcomes.length) {
+  const lines = outcomes.map(({ file, name, outcome }) => `${outcome}: ${file} :: ${name}`);
+  process.stderr.write(
+    `Real sandbox tests on ${process.platform} ${process.arch}:\n${lines.join('\n')}\n`,
+  );
+  if (process.env.GITHUB_STEP_SUMMARY)
+    appendFileSync(
+      process.env.GITHUB_STEP_SUMMARY,
+      `### Real sandbox tests, ${process.platform} ${process.arch}\n\n${lines.map((line) => `- ${line}`).join('\n')}\n`,
+    );
+  if (outcomes.some(({ outcome }) => outcome !== 'passed')) {
+    process.stderr.write('A test of the real sandbox did not run and pass, so this run fails.\n');
+    process.exitCode = 1;
+  }
+}

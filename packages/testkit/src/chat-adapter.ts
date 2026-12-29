@@ -43,6 +43,11 @@ export type ChatScriptStep =
       failed?: boolean;
       write?: { path: string; content: string };
     }
+  /**
+   * Run a command in CrewKite's sandbox, the way a client calls its tool at night. A turn that got
+   * no sandbox reports the call as denied.
+   */
+  | { kind: 'command'; callId: string; command: string }
   /** Park until stop(). */
   | { kind: 'wait' }
   /** End the turn with this failure. */
@@ -65,6 +70,8 @@ export type ScriptedChatRequest = Readonly<{
   projectFiles?: readonly string[];
   /** Review and advice turns decline every ask. */
   readOnly?: boolean;
+  /** Runs a command in CrewKite's sandbox while the person is away. */
+  sandboxed?: (command: string) => Promise<Readonly<{ ok: boolean; text: string }>>;
   now?: () => number;
 }>;
 
@@ -231,6 +238,14 @@ export function createScriptedChatAdapter(options: {
             if (stopped) break;
             startTool(step);
             finishTool(step);
+          }
+          if (step.kind === 'command') {
+            const { callId, command } = step;
+            emit({ type: 'tool.started', turnId, callId, kind: 'command', title: command });
+            const answer = await request.sandboxed?.(command);
+            if (answer) emit({ type: 'tool.output', turnId, callId, chunk: answer.text });
+            const status = !answer ? 'denied' : answer.ok ? 'ok' : 'error';
+            emit({ type: 'tool.completed', turnId, callId, status });
           }
           if (step.kind === 'text') {
             let text = '';

@@ -374,6 +374,7 @@ const writeNames: Record<RemoteEffectKind, string> = {
   'review-reply': 'A review reply',
   rerun: 'A CI rerun',
   merge: 'A merge',
+  dispatch: 'A workflow start',
 };
 
 /**

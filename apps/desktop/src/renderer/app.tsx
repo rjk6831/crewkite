@@ -1,4 +1,4 @@
-import { ProjectSchema, type Task, type TaskPage, type TaskSummary } from '@crewkite/contracts';
+import { ProjectSchema, projectLabels, type TaskPage, type TaskSummary } from '@crewkite/contracts';
 import {
   AlertTriangle,
   ArrowRight,
@@ -17,6 +17,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  ShipWheel,
   SquarePen,
   Sun,
   Sunrise,
@@ -24,7 +25,6 @@ import {
 } from 'lucide-react';
 import {
   Activity,
-  createRef,
   useCallback,
   useEffect,
   useId,
@@ -37,6 +37,8 @@ import { AwayBanner } from './away/away-banner.tsx';
 import { AwayPage } from './away/away-page.tsx';
 import { clock } from './away/model.ts';
 import { useAway } from './away/use-away.ts';
+import { CaptainPage } from './captain/captain-page.tsx';
+import { useCaptainSettings } from './captain/use-captain.ts';
 import { Dialog, short, titleCase } from './components.tsx';
 import { DesignContext, type SheetRequest } from './design/context.ts';
 import { DesignPage } from './design/design-page.tsx';
@@ -83,7 +85,7 @@ import { setFamilyModel } from './thread/commands.ts';
 import { adjacentThread, isMacPlatform, searchHint, shortcutFor } from './thread/composer-rules.ts';
 import type { HistoryFind } from './thread/history-reveal.ts';
 import type { ReadingPosition } from './thread/message-list.tsx';
-import { NewThread } from './thread/new-thread.tsx';
+import { NewThread, newThreadDraft } from './thread/new-thread.tsx';
 import { RailUsage } from './thread/rail-usage.tsx';
 import { type FirstSend, OpeningThread, ThreadView } from './thread/thread-view.tsx';
 import { FAMILY_DISPLAY_ORDER } from './usage-presentation.ts';
@@ -572,7 +574,9 @@ export function App() {
         ? 'Controller offline'
         : titleCase(connection);
   const reading = useRef<ReadingPosition | null>(null);
-  const [page, setPage] = useState<'tasks' | 'settings' | 'recipes' | 'design' | 'away'>('tasks');
+  const [page, setPage] = useState<
+    'tasks' | 'settings' | 'recipes' | 'design' | 'away' | 'captain'
+  >('tasks');
   // A thread whose plan graph Settings opens full size, from Open full size under the plan card.
   const [planGraphOf, setPlanGraphOf] = useState<string | null>(null);
   // A recipe drafted from a finished plan thread opens the Recipes page on that draft. Each draft
@@ -684,7 +688,7 @@ export function App() {
   const [settingsRow, setSettingsRow] = useState<HTMLDivElement | null>(null);
   // The project a new thread will be created in. Null while a saved thread is open.
   const [newThread, setNewThread] = useState<string | null>(null);
-  const [draft, setDraft] = useState(() => ({ key: 0, created: createRef<Task>() }));
+  const [draft, setDraft] = useState(() => newThreadDraft(0));
   // The message a new thread was created with. The thread opens with it before its first read.
   const [firstSend, setFirstSend] = useState<FirstSend | null>(null);
   const [palette, setPalette] = useState(false);
@@ -751,6 +755,11 @@ export function App() {
         ? designGuard.current(go)
         : go();
   const leave = useAway(workspace.source, connection === 'connected');
+  const activeRecord = leave.read?.active ? leave.read.record : null;
+  const projectChoices = useMemo(
+    () => projectLabels(projects, activeRecord),
+    [projects, activeRecord],
+  );
   const [awaySeen, setAwaySeen] = useState(() => readPreference(AWAY_SEEN_KEY));
   const closeAwaySummary = (since: string) => {
     setAwaySeen(since);
@@ -772,6 +781,9 @@ export function App() {
       setPage('recipes');
     });
   };
+  // Captain is off until the person turns it on, and the rail and the palette show it only then.
+  const captain = useCaptainSettings(workspace.source, connection === 'connected');
+  const openCaptain = () => away(() => setPage('captain'));
   // The rail opens the Design page on the project it showed last, else on the open thread's. A link
   // from Settings or a thread names its project and, for a finding, the value to add. Every way in
   // goes through `away`, so a page with unsaved changes asks first, the Design page included.
@@ -828,7 +840,7 @@ export function App() {
     [],
   );
   function openNewThread(projectId?: string) {
-    setDraft((current) => ({ key: current.key + 1, created: createRef<Task>() }));
+    setDraft((current) => newThreadDraft(current.key + 1));
     setNewThread(projectId ?? task?.projectId ?? projects[0]?.id ?? '');
     setPage('tasks');
   }
@@ -1087,7 +1099,7 @@ export function App() {
               </button>
             )}
           </div>
-          {projects.map((project) => {
+          {projectChoices.map((project) => {
             const open = !folded.has(project.id);
             return (
               <div key={project.id} className="project-group">
@@ -1231,6 +1243,19 @@ export function App() {
           />
         )}
         <div className="nav-bottom">
+          {captain?.on && (
+            <button
+              type="button"
+              className={`nav-item ${page === 'captain' ? 'active' : ''}`}
+              aria-current={page === 'captain' ? 'page' : undefined}
+              onClick={openCaptain}
+              data-tooltip="Captain"
+            >
+              <ShipWheel size={16} aria-hidden="true" />
+              <span className="nav-text">Captain</span>
+              <ChevronRight size={12} aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
             className={`nav-item ${page === 'away' ? 'active' : ''}`}
@@ -1394,10 +1419,10 @@ export function App() {
         {newThread !== null && threadSource && (
           <Activity key={draft.key} mode={header && page === 'tasks' ? 'visible' : 'hidden'}>
             <NewThread
-              created={draft.created}
+              draftState={draft}
               source={threadSource}
               createTask={workspace.command}
-              projects={projects}
+              projects={projectChoices}
               projectId={newThread}
               onProject={setNewThread}
               onCreated={openThread}
@@ -1505,9 +1530,31 @@ export function App() {
               setPage('tasks');
             }}
           />
+        ) : page === 'captain' && workspace.source ? (
+          <CaptainPage
+            source={workspace.source}
+            header={header}
+            draftStatus={() => {
+              if (newThread === null) return null;
+              if (draft.sendGate.pending()) return 'sending';
+              if (draft.files.pending > 0) return 'reading';
+              return draft.files.attached ? 'files' : null;
+            }}
+            onOpenThread={(id) => openThread(id)}
+            onStartThread={(projectId, text) => {
+              setPrefill(text);
+              openNewThread(projectId);
+            }}
+            onOpenSettings={() => {
+              setPage('settings');
+              focusSection('settings-captain');
+            }}
+            onClose={() => setPage('tasks')}
+          />
         ) : page === 'settings' ? (
           <SettingsPage
             workspace={workspace}
+            projectChoices={projectChoices}
             header={header}
             theme={themeMode}
             onTheme={setThemeMode}
@@ -1626,6 +1673,7 @@ export function App() {
                 }),
               openRecipes,
               openAway,
+              openCaptain: captain?.on ? openCaptain : null,
               about: () => setAbout(true),
               switchThread: (step) => {
                 const next = adjacentThread(keys.current.order, keys.current.current, step);
@@ -1691,9 +1739,9 @@ function About({ onClose, preview }: { onClose: () => void; preview: boolean }) 
           <span>Created by Raymond J. Kraft</span>
         </div>
         <p>
-          CrewKite runs coding threads against Google, OpenAI, Anthropic and Local models. Each
-          thread works in a scratch copy of your project, and edits reach your repository only when
-          you accept them from the Changes tab.
+          CrewKite runs coding threads with OpenAI, Anthropic, Google, Grok and local models. Each
+          thread works in a copy of your project. You can accept a change in the Changes tab or turn
+          on Landing to let changes through under the rules you set for that project.
         </p>
         {preview && (
           <div className="about-build">

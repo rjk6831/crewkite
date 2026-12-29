@@ -144,6 +144,12 @@ export function ChecksCard({
               <span className="th-muted">{runMoment(run)}</span>
               <span className={`th-checks-status is-${run.status}`}>{statusLabel[run.status]}</span>
               <span className="th-muted">{durationLabel(run.durationMs)}</span>
+              {run.sandbox && (
+                <span className="th-muted">
+                  In the sandbox,{' '}
+                  {run.sandbox.sites.length ? run.sandbox.sites.join(', ') : 'no network'}
+                </span>
+              )}
             </div>
             <p className="th-muted th-checks-command">{run.command}</p>
             {run.reason && <p className="th-checks-reason">{run.reason}</p>}

@@ -84,6 +84,7 @@ jobs:
         run: pnpm verify 2>&1 | tee "$RUNNER_TEMP/verify-output.log"
         env:
           CREWKITE_TEST_SHARD: ${{ matrix.shard }}/3
+          CREWKITE_SANDBOX_TESTS: required
           PROVENANCE_PATTERN: ${{ vars.PROVENANCE_PATTERN }}
       - name: Keep the verify output
         if: failure()
@@ -123,14 +124,64 @@ jobs:
           echo "$PWD/.ci-tools/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Install workspace
         run: pnpm install --frozen-lockfile
-      # Same live log and exit code handling as the macOS job.
+      # The sandbox of ADR 0091 needs these three.
+      - name: Install the sandbox tools
+        timeout-minutes: 3
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap socat ripgrep
+          bwrap --version
+          socat -V
+          rg --version
+          bash .github/scripts/ci-bubblewrap.sh
+      # The runner keeps its own protections on. Where they keep a sandbox from starting, this job
+      # fails and says so, because then nothing here proved the sandbox.
+      - name: Check that a sandbox starts
+        run: |
+          if ! bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc true; then
+            limit="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo unknown)"
+            echo "::error title=The sandbox is not proven::Bubblewrap cannot start a sandbox on this runner, so its tests cannot pass. kernel.apparmor_restrict_unprivileged_userns is ${limit}, and 1 means that a program needs an AppArmor profile for user namespaces. The runner's protections stay on. Use a runner that allows Bubblewrap with them."
+            exit 1
+          fi
+      # Compare once on each runner that saw the failure, on the first update from that revision.
+      - name: Compare the sandbox runtime on its own
+        if: >-
+          github.event_name == 'pull_request' && github.event.number == 268 &&
+          github.event.before == 'c87e1a7e8456769fb49638fc2d313f156c3a53e6' &&
+          github.run_attempt == '1' && matrix.shard == 3
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          cli="$PWD/apps/controller/node_modules/@anthropic-ai/sandbox-runtime/dist/cli.js"
+          node="$(command -v node)"
+          work="$(mktemp -d "$RUNNER_TEMP/runtime.XXXXXXXX")"
+          cd "$work"
+          if env -i HOME="$PWD" PATH=/usr/bin:/bin "$node" "$cli" echo runtime-ok >out 2>err; then
+            if ! grep -Fxq 'runtime-ok' out; then
+              echo 'Standalone runtime did not return the marker.'
+              exit 1
+            fi
+            echo 'Standalone runtime started the command.'
+          else
+            status=$?
+            if grep -iq seccomp err && grep -iq 'permission denied' err; then
+              echo "Standalone runtime exit $status (seccomp, permission denied)."
+            else
+              echo "Standalone runtime exit $status."
+            fi
+            exit "$status"
+          fi
+      # Same live log and exit code handling as the macOS job. It also runs after a failed check of
+      # the sandbox, so the rest of the results are there. The job still fails.
       - name: Lint, types, policy and tests
+        if: success() || failure()
         timeout-minutes: 15
         shell: bash
         run: |
           { pnpm lint && pnpm types && pnpm policy && pnpm test; } 2>&1 | tee "$RUNNER_TEMP/linux-output.log"
         env:
           CREWKITE_TEST_SHARD: ${{ matrix.shard }}/3
+          CREWKITE_SANDBOX_TESTS: required
           PROVENANCE_PATTERN: ${{ vars.PROVENANCE_PATTERN }}
       - name: Keep the output
         if: failure()

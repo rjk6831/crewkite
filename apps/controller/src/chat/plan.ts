@@ -330,7 +330,7 @@ export function rangeIssue({ path, span, lines }: LocalRangeIssue): string {
 export type PlanAssigned = { rows: PlanSliceRow[]; unassigned: Record<number, string> };
 
 /** What a budget refusal says has run out, on the slice's line and the plan's stop (ADR 0076). */
-function budgetOut(family: ChatFamily, refusal: BudgetRefusal) {
+export function budgetOut(family: ChatFamily, refusal: BudgetRefusal) {
   return refusal === 'budget-reached'
     ? `${familyName[family]}'s API connection reached its monthly budget`
     : 'API connections reached their monthly cap';

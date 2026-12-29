@@ -16,6 +16,7 @@ import type {
 } from '@crewkite/contracts';
 import { LOW_ALLOWANCE_PERCENT } from '@crewkite/contracts';
 import type { ThreadMcp } from './mcp-servers.ts';
+import type { SandboxedCommand } from './sandboxed-command.ts';
 
 // One interface for every provider behind the chat. The controller owns the thread, the
 // scratch copy, permissions and the event log. An adapter owns one native process or
@@ -135,6 +136,22 @@ export type ChatTurnRequest = Readonly<{
    * goes to the person under every policy.
    */
   projectFiles?: readonly string[];
+  /**
+   * Runs a command in CrewKite's sandbox. Set while the person is away, for a writing turn of a
+   * thread that lets commands run on a family whose client has no sandbox of its own.
+   */
+  sandboxed?: SandboxedCommand;
+  /**
+   * A path with nothing there, set while the person is away. The adapter names it to Git as the
+   * repository, so a `.git` a program made in the copy during the turn is not read.
+   */
+  noRepository?: string;
+  /**
+   * The client asks before every edit, so CrewKite reads where the path leads. Set while the person
+   * is away, for a writing turn. A program of the night can leave a link in the copy, and an older
+   * client takes such a path for one inside it.
+   */
+  asksEdits?: boolean;
   /**
    * On a turn that only reads: the project folder whose installed packages it may read without
    * asking, or null while the thread is not on Allow all. An adapter whose client asks before a

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { AwayRecord } from '@crewkite/contracts';
-import { askLine, nextAt, some, summary, unread, until } from './model.ts';
+import { type AwayRecord, NO_AWAY_CHANGES } from '@crewkite/contracts';
+import { askLine, nextAt, sandboxLine, some, summary, typedSites, unread, until } from './model.ts';
 
 const record = (over: Partial<AwayRecord> = {}): AwayRecord => ({
   since: '2026-12-25T22:00:00.000Z',
@@ -13,6 +13,8 @@ const record = (over: Partial<AwayRecord> = {}): AwayRecord => ({
   moreEvents: 0,
   restarts: 0,
   carried: [],
+  nightPass: [],
+  sandbox: { sites: [] },
   ...over,
 });
 const event = (name: AwayRecord['events'][number]['event'], taskId: string) => ({
@@ -55,32 +57,80 @@ test('the summary counts every refusal and never hides what needs a look', () =>
   assert.deepEqual(
     summary(
       record({
-        events: [event('finished', 'a'), event('failed', 'b'), event('limit', 'c')],
+        events: [
+          event('finished', 'a'),
+          event('failed', 'b'),
+          event('limit', 'c'),
+          event('landed', 'd'),
+          event('held', 'e'),
+        ],
         refused: [refused(3), refused(1)],
         moreRefused: 2,
         restarts: 2,
       }),
     ),
-    ['1 finished', '2 need a look', '6 questions refused', 'CrewKite started again 2 times'],
+    [
+      '1 landed',
+      '1 finished',
+      '3 need a look',
+      '6 questions refused',
+      'CrewKite started again 2 times',
+    ],
   );
 });
 
 test('a summary shows once the time away is over, until it is closed', () => {
   const work = { running: 0, asking: 0, next: null };
+  const read = (active: boolean, last: AwayRecord | null) => ({
+    active,
+    record: last,
+    work,
+    ...NO_AWAY_CHANGES,
+  });
   const over = record({ ended: '2026-12-26T05:00:00.000Z' });
-  assert.equal(unread({ active: true, record: record(), work }, null), null);
-  assert.equal(unread({ active: false, record: over, work }, null), over);
-  assert.equal(unread({ active: false, record: over, work }, '2026-12-20T22:00:00.000Z'), over);
-  assert.equal(unread({ active: false, record: over, work }, over.since), null);
-  assert.equal(unread({ active: false, record: null, work }, null), null);
+  assert.equal(unread(read(true, record()), null), null);
+  assert.equal(unread(read(false, over), null), over);
+  assert.equal(unread(read(false, over), '2026-12-20T22:00:00.000Z'), over);
+  assert.equal(unread(read(false, over), over.since), null);
+  assert.equal(unread(read(false, null), null), null);
 });
 
 test('leaving says how many running threads ask about steps nobody can answer', () => {
   const line = (running: number, asking: number) =>
-    askLine({ active: false, record: null, work: { running, asking, next: null } });
+    askLine({
+      active: false,
+      record: null,
+      work: { running, asking, next: null },
+      ...NO_AWAY_CHANGES,
+    });
   assert.equal(line(3, 0), null);
   assert.match(line(1, 1) ?? '', /^The running thread asks about some steps\. /);
   assert.match(line(2, 1) ?? '', /^1 of 2 running threads asks /);
   assert.match(line(5, 3) ?? '', /^3 of 5 running threads ask /);
   assert.match(line(2, 2) ?? '', /^All 2 running threads ask /);
+});
+
+test('typed sites are names, once each, and a wrong one is named', () => {
+  assert.deepEqual(typedSites(''), { sites: [] });
+  assert.deepEqual(typedSites(' Registry.npmjs.org, *.pypi.org  registry.npmjs.org '), {
+    sites: ['registry.npmjs.org', '*.pypi.org'],
+  });
+  for (const wrong of ['https://registry.npmjs.org', '10.0.0.1', 'localhost', '*', 'a.org:443']) {
+    const typed = typedSites(`pypi.org ${wrong}`);
+    assert.ok('problem' in typed && typed.problem.startsWith(`${wrong} is not a site name.`));
+  }
+  const many = Array.from({ length: 21 }, (_, index) => `s${index}.org`).join(',');
+  assert.deepEqual(typedSites(many), { problem: 'The sandbox takes 20 sites at most.' });
+});
+
+test('the page says where checks and commands run', () => {
+  assert.match(sandboxLine(record()), /Landing.*sites.*checks/);
+  assert.match(sandboxLine(record()), /macOS.*local services/);
+  assert.match(sandboxLine(record({ sandbox: null })), /Landing.*checks stay in the sandbox/);
+  assert.match(sandboxLine(record()), /in the sandbox and reach no site\.$/);
+  assert.match(sandboxLine(record({ sandbox: { sites: ['pypi.org'] } })), /reach pypi\.org\.$/);
+  assert.match(
+    sandboxLine(record({ sandbox: null })),
+    /outside the sandbox\. Anthropic, Google and Local run no commands\.$/,
+  );
 });

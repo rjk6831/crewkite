@@ -31,6 +31,10 @@ import { installUpdateChecks } from './updates.ts';
 import { BoundsStore, clampBounds, MINIMUM_SIZE } from './window-bounds.ts';
 import { claimWindowsIdentity } from './windows-shell.ts';
 
+// Node opens a debugger in a process that gets this signal, and any program of the person can send
+// it. A debugger in here could press every button of the app. A listener keeps it closed.
+if (process.platform !== 'win32') process.on('SIGUSR1', () => {});
+
 let ownedController: DesktopController | null = null;
 async function start() {
   app.setName('CrewKite');

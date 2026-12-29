@@ -33,6 +33,7 @@ import type {
   Event,
   PlanRecipe,
   Project,
+  SandboxLimits,
   Task,
 } from '@crewkite/contracts';
 import { createDemoFixtures, createTestClock, createTestIds } from '@crewkite/testkit';
@@ -810,6 +811,7 @@ export function awayFor() {
   const deps: NonNullable<ChatServiceDeps['away']> = {
     current: started,
     refused: (...args) => away.refused(...args),
+    undone: (...args) => away.undone(...args),
     heard: (...args) => away.heard(...args),
     restarted: () => away.restarted(),
     cutOff: (...args) => away.cutOff(...args),
@@ -828,8 +830,9 @@ export function awayFor() {
     on: (thread: NonNullable<typeof on>) => {
       on = thread;
     },
-    leave: (hours: number) =>
-      (on as NonNullable<typeof on>).store.transaction(() => away.set(until(hours))),
+    /** Leaves with the project's checks as they run in the day, unless the test asks for more. */
+    leave: (hours: number, sandbox: SandboxLimits | null = null) =>
+      (on as NonNullable<typeof on>).store.transaction(() => away.set(until(hours), sandbox)),
     back: () => (on as NonNullable<typeof on>).store.transaction(() => away.set(null)),
   };
 }

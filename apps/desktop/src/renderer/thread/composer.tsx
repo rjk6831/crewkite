@@ -131,6 +131,7 @@ export function composerDefault(
 
 export function Composer({
   ref,
+  draftFiles,
   source,
   taskId,
   thread,
@@ -155,6 +156,8 @@ export function Composer({
   draftBilling,
 }: {
   ref?: Ref<ComposerHandle>;
+  /** A hidden New thread keeps its files until the first send succeeds. */
+  draftFiles?: { attached: boolean; pending: number };
   source: ThreadSource;
   taskId: string | null;
   thread: ChatThread | null;
@@ -197,6 +200,7 @@ export function Composer({
   const draftKey = taskId ?? 'new';
   const [text, setText] = useState(() => drafts.get(draftKey) ?? '');
   const [files, setFiles] = useState<ComposerFile[]>([]);
+  const [reading, setReading] = useState(0);
   const [dropping, setDropping] = useState(false);
   const [catalogRequest, setCatalogRequest] = useState(0);
   const { catalog: base, error: catalogError } = useCatalog(source, catalogRequest);
@@ -375,7 +379,7 @@ export function Composer({
     saved && (!saved.connected || saved.observationStale)
       ? lastSeen(saved.observedAt, Date.now(), !!saved.connected)
       : null;
-  const adding = files.some((file) => file.busy);
+  const adding = reading > 0 || files.some((file) => file.busy);
   // The line Enter left while files were adding is wrong once they are in.
   useEffect(() => {
     if (!adding) setNote((current) => (current === FILES_ADDING ? null : current));
@@ -429,6 +433,7 @@ export function Composer({
     const sent = { text: body, files };
     setText('');
     setFiles([]);
+    if (draftFiles) draftFiles.attached = false;
     drafts.delete(draftKey);
     try {
       await onSend({ ...sent, selection: chosen });
@@ -439,6 +444,7 @@ export function Composer({
       const back = unsentText(sent.text, drafts.get(draftKey) ?? '');
       drafts.set(draftKey, back);
       setText(back);
+      if (draftFiles && sent.files.length) draftFiles.attached = true;
       setFiles((current) => [
         ...sent.files,
         ...current.filter(({ key }) => !sent.files.some((file) => file.key === key)),
@@ -558,6 +564,7 @@ export function Composer({
     if (found.length > 0 && fresh.length === 0 && files.length >= MAX_FILES)
       setNote('A message holds up to 32 files.');
     setFiles((current) => [...current, ...fresh]);
+    if (draftFiles && fresh.length) draftFiles.attached = true;
     if (!taskId) return;
     for (const item of fresh) {
       try {
@@ -578,12 +585,20 @@ export function Composer({
       }
     }
   }
-  function attach(input: DesktopAttachInput) {
+  async function attach(input: DesktopAttachInput) {
     const find = source.attachFiles;
     if (!find) return;
-    find(input).then(add, (failure: unknown) =>
-      setNote(failureText(failure, 'The files could not be read.')),
-    );
+    // A drop can still be reading when Captain covers the composer.
+    if (draftFiles) draftFiles.pending++;
+    setReading((count) => count + 1);
+    try {
+      await add(await find(input));
+    } catch (failure) {
+      setNote(failureText(failure, 'The files could not be read.'));
+    } finally {
+      if (draftFiles) draftFiles.pending--;
+      setReading((count) => count - 1);
+    }
   }
   const hasFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files');
   function onDrop(event: DragEvent<HTMLFormElement>) {
@@ -701,7 +716,9 @@ export function Composer({
           note={typeNote}
           hover={typeHover}
           onRemove={(key) => {
-            setFiles(files.filter((file) => file.key !== key));
+            const kept = files.filter((file) => file.key !== key);
+            setFiles(kept);
+            if (draftFiles) draftFiles.attached = kept.length > 0;
             field.current?.focus();
           }}
         />

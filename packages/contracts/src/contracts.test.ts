@@ -2292,6 +2292,7 @@ test('process boundaries reject unknown fields and invalid command identity', ()
   assert.equal(RoleSchema.safeParse({ ...role, selection: 'random' }).success, false);
   const notices = [
     { kind: 'connection', state: 'offline', reconnectAvailable: true },
+    { kind: 'connection', state: 'connected', reconnectAvailable: false, startedElsewhere: true },
     { kind: 'history-gap', after: '0' },
     { kind: 'retry', available: false },
     { kind: 'export', artifactId: `art_${suffix}`, outcome: 'cancelled' },
@@ -2303,11 +2304,12 @@ test('process boundaries reject unknown fields and invalid command identity', ()
   for (const invalid of [
     { ...notices[0], state: 'ready' },
     { ...notices[0], reconnectAvailable: 'true' },
-    { ...notices[1], after: '-1' },
-    { ...notices[2], available: 1 },
-    { ...notices[3], artifactId: 'arbitrary' },
-    { ...notices[3], outcome: 'created' },
-    { ...notices[3], path: '/private/file' },
+    { ...notices[1], startedElsewhere: false },
+    { ...notices[2], after: '-1' },
+    { ...notices[3], available: 1 },
+    { ...notices[4], artifactId: 'arbitrary' },
+    { ...notices[4], outcome: 'created' },
+    { ...notices[4], path: '/private/file' },
   ])
     assert.equal(DesktopNoticeSchema.safeParse(invalid).success, false);
   const manifest = {

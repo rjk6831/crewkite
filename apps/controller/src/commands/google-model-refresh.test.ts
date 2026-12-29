@@ -1081,7 +1081,10 @@ runGrokNightPeer({ prompts: [], otherHome: true });
       assert.equal(sent.outcome, 'applied', sent.reason);
       return ended;
     };
-    const leave = (until: string | null) => home.send('SetAway', { until }, 0);
+    const leave = async (until: string | null) => {
+      const result = await home.send('SetAway', { until }, 0);
+      assert.equal(result.outcome, 'applied', result.reason ?? result.next);
+    };
     await leave(new Date(Date.parse(controller.now()) + 3_600_000).toISOString());
     const before = counts();
     for (const family of ['google', 'xai'] as const) {

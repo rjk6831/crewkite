@@ -12,6 +12,7 @@ import {
   Plug,
   Settings,
   Share2,
+  ShipWheel,
   SquarePen,
   SunMoon,
   Sunrise,
@@ -55,6 +56,7 @@ const ICONS: Record<EntryIcon, ReactNode> = {
   connect: <Plug size={17} />,
   recipes: <ListChecks size={17} />,
   away: <Sunrise size={17} />,
+  captain: <ShipWheel size={17} />,
 };
 
 // A view's action opens a control that takes focus, so it runs once focus is back where it was.

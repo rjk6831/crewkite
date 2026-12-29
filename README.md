@@ -124,7 +124,7 @@ On a thread set to Allow all, a Google or Grok review can read the project's `no
 
 [Crew and permissions](docs/crew-and-permissions.md) lists what each combination answers on its own.
 
-### Review before anything lands
+### Review a change
 
 Changes shows the diff against the commit the thread started from. Accept or discard each hunk, then choose Accept to branch. The project checks you turned on run on exactly what will be committed, and a failed check refuses the branch. From the same tab you can push, open a pull request and follow its CI.
 
@@ -142,21 +142,40 @@ Five words name the parts of a project's setup. Settings > Project > Harness sho
 | Graphs | Who runs each step of a plan, with the state of each step as it runs |
 | Results | A record of each plan step on this computer: what ran, what it used and what became of the change |
 
-A recipe saves a graph with its hooks and its loop as one JSON file in the project. A [long run](docs/preview.md#run-a-feature-loop) works through up to 24 features, each in its own copy, and leaves every Accept to you.
+A recipe saves a graph with its hooks and its loop as one JSON file in the project. A [long run](docs/preview.md#run-a-feature-loop) works through up to 24 features, each in its own copy, and leaves each Accept to you by default.
 
 ### Leave threads running
 
 Open Away in the sidebar, set the time you are back, at most 24 hours ahead, and choose Leave. Until then threads and loops keep running. A question your permissions leave open is refused at once, because one question at eleven at night used to hold a thread until morning. The model hears why and goes on without that step.
 
-The computer stays awake while a thread runs or a loop is due, and the app starts its controller again after a crash. Closing a laptop's lid still puts most computers to sleep. CrewKite accepts, pushes and merges nothing while you are away.
+The computer stays awake while a thread runs or a loop is due, and the app starts its controller again after a crash. Closing a laptop's lid still puts most computers to sleep. Leaving gives a thread no new permissions. In [1.1.4](docs/releases.md#version-114), you still accept, push and merge each change.
+
+### Try the 1.3.0 candidate
+
+The candidate includes the work I planned for 1.2. It changes the database. [Back up the folders your build uses](docs/preview.md#upgrade-from-114) before trying it. The [public packages](#install) are still at 1.1.4.
+
+In Settings > Project > [Landing](docs/landing.md), choose where a finished change stops. Start with a local branch or a pull request. An automatic merge also needs a scanner, an independent review and at least one check required on the base branch. Landing starts off. The tests use a simulated GitHub.
+
+A [night pass](docs/landing.md#at-night) keeps the approval for the projects and rules you pick if the controller restarts while the app stays open. You decide whether CrewKite can take back a merge that breaks the base. The project stays paused for you either way.
+
+Turn on [Captain](docs/adr/0088-captain-answers-from-a-board-and-waits-for-a-click.md) in Settings > App to see which threads need you across projects. The board uses the records on your computer. Asking a question sends a brief to the provider you pick. Every suggested action waits for your click.
+
+#### New turns while away in 1.3.0
 
 | Provider | While you are away |
 |----------|--------------------|
 | OpenAI | Edits files, and runs commands you allow inside its client's own sandbox, with no network |
-| Anthropic and Local | Edit files. The only commands they run are ones that read the copy, in Balanced and Glide |
-| Google and Grok | Both ask CrewKite before file edits. Neither runs commands. Google can search the web without asking. |
+| Anthropic and Local | Edit files and run commands you allow in CrewKite's sandbox |
+| Google | Edits files. Allowed commands run in CrewKite's sandbox. This needs `agy` 1.6.4 or later. The fallback client that Connect installs cannot take turns while you are away. |
+| Grok | Edits files under CrewKite's rules with Grok Build 1.0.60 or later. It runs no commands yet. |
 
-The project's checks you turned on still run, outside a sandbox, with your files and your network. They run code a model just wrote, so leave them on only where that is fine. [Leaving threads running](docs/away.md) has the full rules.
+I tested both clients at night with a simulated model. [Some settings](docs/away.md#google-and-grok-under-rules-of-crewkite) can still keep a client from starting. A Google API connection does not use the client.
+
+The project's checks run in CrewKite's sandbox too. Your site list limits which external sites those checks and commands can reach. On macOS they can also reach local services. The provider clients themselves run outside the sandbox.
+
+On Linux, install Bubblewrap, `socat` and `ripgrep` before using the sandbox. The [Linux setup notes](docs/preview.md#installed-packages) cover the extra step on Ubuntu.
+
+If you leave without CrewKite's sandbox, Anthropic, Google and Local run no commands. Checks run as they do by day. In projects with Landing on, checks stay in the sandbox even then. [Leaving threads running](docs/away.md) covers the limits.
 
 ### Use a local model
 
@@ -180,13 +199,13 @@ If a feature check fails, the plan card keeps the failure. If the check ran but 
 
 When I stop a command on a busy computer, the program can finish before CrewKite reads the last of its output. CrewKite checks for that end before reporting that it cannot confirm the stop.
 
-### Project settings and Away
+### Project settings and Away in 1.1.4
 
 A project's own settings can start a server on your computer. Before the OpenAI client uses that server or the Google client runs the project's hooks, CrewKite shows you the files and asks. Code those files call can change without another question.
 
 Allow once covers the current turn. Allow for this thread lasts across restarts. Allow for this project covers the same files on the same provider and sign-in across all the project's threads, including new ones, for up to 30 days. It also covers threads where you chose Deny for these files. A saved answer covers only the file versions you approved. If you restore them, the answer can apply again. Changing the sign-in clears it. Choose Ask each time again in any thread of the project to clear the project answer.
 
-When you turn on [Away](docs/away.md), a turn already running keeps its rules. On new turns, OpenAI leaves the project's servers, command rules and sandbox settings off. The Google client waits on projects with their own hooks, servers or plugins, even after a daytime approval. A Google API connection can still answer. On eligible turns the Google and Grok clients can edit files. Neither runs commands.
+When you turn on [Away](docs/away.md), a turn already running keeps its rules. On new turns, OpenAI leaves the project's servers, command rules and sandbox settings off. The Google client waits on projects with their own hooks, servers or plugins, even after a daytime approval. A Google API connection can still answer. On eligible turns the Google and Grok clients can edit files. In 1.1.4 neither runs commands.
 
 ## New in 1.1.2
 
@@ -274,7 +293,7 @@ CrewKite checks for a newer release once a day and links to its download page. Y
 1. Install Node 24.22.0 and pnpm 12.11.2.
 2. Run `pnpm install`, then `pnpm desktop:install` to download the Electron binary.
 3. Run `pnpm demo` to explore the sample project and its scripted tasks without an account. A chat thread needs a connected provider.
-4. Run `pnpm desktop` to use your own clients.
+4. Before you run `pnpm desktop` to use your own clients, [back up your source data](docs/preview.md#upgrade-from-114). By default it uses `~/.crewkite` and `~/.crewkite-desktop`. The installed app keeps its data elsewhere.
 
 [Contributing](CONTRIBUTING.md) covers the checks and the commit rules.
 
@@ -356,7 +375,7 @@ I ruled out a quick Windows port. CrewKite relies on POSIX process groups to sto
 - Local has not finished my multi-file coding task repeatably with the 20B model I tested at 8K context.
 - Second accounts stay in Preview until I finish the [live checks](docs/live-acceptance.md). Anthropic API key isolation and the Linux sign-in checks are still open.
 - An Anthropic API sign-in could sign out your Anthropic subscriptions on the same computer. CrewKite guards against it, and I have not tested that guard on the real client.
-- While you are away, Google and Grok run no commands, and commands on Anthropic and Local stop at reading the copy. A sandbox for commands and checks is next.
+- While you are away, Grok runs no commands. The sandbox needs macOS or Linux, and Windows has none yet.
 - Linux is a preview. Google, task writers, formatting and verification run on macOS only.
 - Windows and Intel Macs have no package. WSL2 is untested.
 
@@ -366,7 +385,7 @@ This list is in rough order. The [roadmap](docs/roadmap.md) has the detail.
 
 - Finish testing the Windows port before offering a download
 - Live checks for Grok on macOS and Linux, and for Google API on a paid project, which 1.1.0 already supports
-- CrewKite Captain, planned for 1.2. An orchestrator can tell you about every slice in its own plan. With several projects running, you still check each one and put the picture together yourself. Captain will be one thread that oversees all your projects and the work running in them, so you can see everything in flight and steer it from one place. It will be optional, and you will choose which provider runs it
+- Verify [Landing](docs/landing.md) on GitHub through a merge and a deploy, and check Captain on live projects before recommending either for daily work
 - Google on Linux
 - Large repository work off the controller's main thread, and per-hunk review for large files
 - Project notes fetched when a model needs them, and routing that weighs context size beside allowance
@@ -390,7 +409,7 @@ Raymond J. Kraft
 |-------|-------|
 | Using CrewKite | [Preview walkthrough](docs/preview.md) · [CLI guide](apps/cli/README.md) · [Local models](docs/local-models.md) · [Uninstall](docs/preview.md#uninstall) |
 | Accounts and usage | [Provider routes](docs/providers.md) · [Usage and routing](docs/routing.md) · [Terms](docs/terms.md) |
-| Crews and recovery | [Crew and permissions](docs/crew-and-permissions.md) · [Leaving threads running](docs/away.md) · [Continuity and recovery](docs/continuity.md) |
+| Crews and recovery | [Crew and permissions](docs/crew-and-permissions.md) · [Leaving threads running](docs/away.md) · [Landing](docs/landing.md) · [Continuity and recovery](docs/continuity.md) |
 | How it is built | [Architecture](docs/architecture.md) · [Decision records](docs/adr/README.md) · [Testing approach](docs/testing.md) · [Design history](docs/history.md) |
 | Releases | [Changelog](CHANGELOG.md) · [Release ledger](docs/releases.md) · [Roadmap](docs/roadmap.md) |
 

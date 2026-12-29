@@ -2,6 +2,42 @@
 
 This file lists what changed in each release, newest first. A release is tagged `v` followed by its version. See [releases](docs/releases.md).
 
+## 1.3.0 (candidate)
+
+I folded the unreleased 1.2.0 candidate into 1.3.0. You can try this candidate directly from 1.1.4.
+
+- Back up the folders your build uses before opening the candidate. Source builds and installed apps use different folders by default. The database moves from schema 40 to 43. CrewKite saves a copy of the database first. Older versions refuse the upgraded home. [Upgrade from 1.1.4](docs/preview.md#upgrade-from-114) has the steps and the way back.
+- [CLI JSON lines](apps/cli/README.md#json-lines) move from version 28 to 30. A check can list the sites its sandbox allowed and those it refused, and a thread can show its landing and whether the change is waiting in line.
+
+### Captain and work while I am away
+
+- CrewKite Captain shows up to 40 threads, with the ones that need me first. Its project list holds up to 100 projects. It answers questions on the provider and model I pick. It can suggest a message, a new thread or a thread to open, and each one waits for my click. It is off until I turn it on in Settings > App > Captain. The page names the provider before I ask. I can leave a project out. When a current usage reading shows 10% left or less, Captain stops taking questions on that provider. I can change that threshold. [Proposed ADR 0088](docs/adr/0088-captain-answers-from-a-board-and-waits-for-a-click.md)
+- While I am away, the project's checks run in [a sandbox](docs/away.md#the-sandbox) by default. They see the thread's copy and the installed tools. I choose which external sites the checks can reach in Away or the project's Landing rules. On macOS, a check can also reach local services. My home folder is hidden. Leave tests the sandbox first and says why when it does not hold. It works on macOS and Linux. Linux needs Bubblewrap, `socat` and `ripgrep`. [Proposed ADR 0091](docs/adr/0091-run-the-nights-programs-in-one-sandbox.md)
+- Anthropic, Google and Local can run commands in that sandbox on a thread that allows them. If I leave without the sandbox, those providers run no commands. The project's checks then run as they do by day. Where Landing is on, they stay in the sandbox. OpenAI keeps its own sandbox. Grok still edits files only.
+- While I am away, CrewKite puts back changes to files that tell a provider's client or Git what to run, such as `.claude`, `.mcp.json` or `.git`. The thread names the file. CrewKite removes new links that lead out of the copy.
+- The Grok client no longer finds a Git repository above the scratch copy. The other clients already did not.
+
+### Landing
+
+- [Landing](docs/landing.md) can take a finished change to a local branch, open a pull request, merge it or merge and deploy it. It starts off. I set the paths, checks and limits on usage and repairs in Settings > Project > Landing. The same page holds Pause, Undo and the record of each step. The tests use a scripted model and a simulated GitHub. A live merge and deploy still need verification. [Proposed ADR 0087](docs/adr/0087-a-change-lands-without-me-only-inside-rules-i-saved.md)
+- [`crewkite landing`](apps/cli/README.md#landing) can set the level up to a pull request. I turn on merging or deployment in the window and confirm the rules there each time I start CrewKite. For an automatic merge, a provider that wrote none of the change must review it. The checks must pass on the exact commit, including at least one check GitHub requires on the base. Automatic merges allow at most two repairs per change. At the branch and pull request levels I can allow up to five.
+- With Landing on, the project's checks run in the sandbox by day too, on macOS and Linux. If the sandbox fails its own test or a budget stops work and no other provider takes over, Landing pauses in that project until I resume it.
+- Workflows and the scripts they run, Git hooks, check settings, new or renamed packages of the project, deploy settings, keys and hidden text [wait for me](docs/landing.md#what-always-waits-for-you). A kind of file CrewKite does not know waits until I allow it.
+- I can let a changed dependency merge if GitHub reports no advisory for it on the exact commit. CrewKite reads npm and pnpm lock files itself. Other lock files wait, as does an entry that could fetch a different package than it names. [Proposed ADR 0095](docs/adr/0095-a-new-package-lands-when-github-knows-no-hole-in-it.md)
+- An automatic merge needs the project's scanner for passwords and keys. It reads the files of the exact commit before the push and must pass again if the commit changes. Without a scanner, changes stop at the pull request. The form says so before anything starts. [Proposed ADR 0108](docs/adr/0108-a-scanner-reads-each-change-before-it-merges.md) records the decision.
+- I can also set [hooks](docs/landing.md#your-own-hooks) before a push, merge or deploy. A hook can stop a change. It cannot approve one. The scanner and hooks run under my account, outside the command sandbox. Each gets a file describing the change. A changed program, no answer or an exit status other than 0 holds the change. [Proposed ADR 0097](docs/adr/0097-my-own-programs-can-stop-a-landing.md)
+- Where changes merge by themselves, a scheduled part of a loop's plan waits for earlier work on the same files. The other parts go on. A loop that names no files does one item at a time in a project. I can still start a thread myself. A finished change waits before its checks and takes in what merged ahead of it. [Proposed ADR 0109](docs/adr/0109-work-on-the-same-files-waits.md) records the decision.
+- Changes merge one at a time in each project. A change joins the queue when CrewKite records its open pull request. A stopped change rejoins at the back when I restart it. Each change takes in what merged before it and goes through review and checks again. A change in line repairs its own failed checks, and waiting does not use up its minutes. [Proposed ADR 0092](docs/adr/0092-changes-of-a-project-merge-one-at-a-time.md) records the decision.
+- The [record](docs/landing.md#the-record) names who asked, the rules and approval, the models that wrote and reviewed the change, the checks and their sandbox, the merge and the deploy. Each line carries the fingerprint of the one before it. A pull request names the newest line when it opens. Check the record and `crewkite landing check` compare the lines and the references on GitHub. [Proposed ADR 0096](docs/adr/0096-each-line-of-the-record-carries-the-one-before-it.md)
+
+### At night
+
+- A [night pass](docs/landing.md#at-night) lets changes land in the projects I name, under the exact rules I approved. I can include work from the loops I name. The pass survives a controller restart while the app stays open. It ends when I come back, the time I set arrives or I quit CrewKite. [Proposed ADR 0093](docs/adr/0093-one-pass-lets-changes-land-for-one-night.md)
+- When a merge turns the base red while I am away, or its deploy fails, CrewKite can take that merge back. It opens a pull request without the change, waits for the checks GitHub requires, merges it, and reads the base again. Landing stays paused in the project until I look. The night pass allows it per project, and I can clear the box. [Proposed ADR 0094](docs/adr/0094-take-a-bad-merge-back-at-night.md)
+- Three changes in a row that use up their repairs and do not pass pause landing in their project, so a night does not spend its usage on a problem that needs me.
+- Time the computer sleeps while a landing waits no longer uses up its minutes.
+- The Away page shows which changes landed, which wait for me and which CrewKite took back. It lists the reason and pull request for each change, grouped by project, and says where Landing paused. Copy the report puts all of it on the clipboard as text. [What I read when I am back](docs/away.md#what-i-read-when-i-am-back)
+
 ## 1.1.4
 
 I folded the changes from the unreleased 1.1.3 candidate into 1.1.4. You can upgrade directly from 1.1.2.

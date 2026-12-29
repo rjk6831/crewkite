@@ -70,6 +70,7 @@ import {
   withoutThreadToolsLine,
 } from '../../chat/prompt.ts';
 import { cachedRepoMap, outlineRepo } from '../../chat/repo-map.ts';
+import { SANDBOX_COMMAND_SECONDS } from '../../chat/sandboxed-command.ts';
 import type { ThreadReads } from '../../chat/thread-reader.ts';
 import { frameTrace } from '../../chat/trace.ts';
 import { withGitCeiling } from '../../host/git-ceiling.ts';
@@ -290,9 +291,13 @@ const READING_TOOLS = new Set<string>([
 const TOOL_RESULT_CUT = '\n[Tool output shortened to fit. Read a smaller range for more detail.]';
 const ROOM_FULL =
   'The context has room only for your answer now. Do not call tools again. Answer from what you have read.';
+const SANDBOX_RUN = `The run tool checks thread permissions without asking. It runs a shell command in the sandbox for up to ${SANDBOX_COMMAND_SECONDS} seconds and returns the exit status and the last ${RUN_TAIL_LINES} lines of output.`;
 
 function systemPrompt(request: ChatTurnRequest, threads: boolean) {
   const names = offeredTools(request, threads).map((tool) => tool.function.name);
+  const run = request.sandboxed
+    ? SANDBOX_RUN
+    : `run returns the last ${RUN_TAIL_LINES} lines within ${RUN_SECONDS} seconds. Continue if the person declines a call.`;
   return [
     request.systemContext,
     '',
@@ -303,9 +308,7 @@ function systemPrompt(request: ChatTurnRequest, threads: boolean) {
     ...(threads ? ['Page thread reads one turn or diff page at a time.'] : []),
     ...(request.readOnly
       ? []
-      : [
-          `Use edit for exact replacements and write for new files. run returns the last ${RUN_TAIL_LINES} lines within ${RUN_SECONDS} seconds. Continue if the person declines a call.`,
-        ]),
+      : [`Use edit for exact replacements and write for new files. ${run}`]),
     `Use up to ${MAX_TOOL_CALLS} tool calls. Reasoning and reply share one budget.`,
   ].join('\n');
 }
@@ -1157,7 +1160,7 @@ function startLocalTurn(
       const model = (await connecting)?.model;
       return model !== undefined && (await resultTokens(model, text)) <= resultRoom();
     };
-    // A per-call context: `permitted` turns true only after the person allows a command.
+    // Each call gets its own permission check.
     const context = {
       ...(threads ? { threads, threadBytes } : {}),
       ...(readBytes === undefined ? {} : { readBytes }),
@@ -1167,6 +1170,7 @@ function startLocalTurn(
       environment,
       signal: abort.signal,
       permitted: false,
+      ...(request.sandboxed ? { sandboxed: request.sandboxed } : {}),
       onGroup: (group: number) => groups.push(group),
       onOutput: (chunk: string) => {
         if (streamed > OUTPUT_BYTES) return;
@@ -1206,10 +1210,11 @@ function startLocalTurn(
       emit({ type: 'tool.output', turnId, callId, chunk: fitBytes(tool.error, OUTPUT_BYTES) });
       return refuse('error', tool.error.slice(0, 200), tool.error);
     }
-    // allow-all also runs commands without asking. Allow-edits still asks before a command.
+    // allow-all also runs commands without asking. Allow-edits still asks before a command. One that
+    // stays in CrewKite's sandbox needs no answer.
     const gate =
       tool.name === 'run'
-        ? limit.policy === 'allow-all'
+        ? limit.policy === 'allow-all' || request.sandboxed
           ? null
           : 'command'
         : tool.kind === 'edit' && limit.policy === 'ask'
@@ -1288,7 +1293,8 @@ function startLocalTurn(
     ({ function: definition }): Tool => ({
       type: 'rawFunction',
       name: definition.name,
-      description: definition.description,
+      description:
+        definition.name === 'run' && request.sandboxed ? SANDBOX_RUN : definition.description,
       parametersJsonSchema: definition.parameters,
       // prepareTool checks arguments, so a bad call gets a tool card and an answer the model reads.
       checkParameters: () => {},

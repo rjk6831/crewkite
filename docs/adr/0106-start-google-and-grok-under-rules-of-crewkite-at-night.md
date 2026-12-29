@@ -39,3 +39,7 @@ The programs that Google's client starts from its hook files stand in no rule. I
 - Google's client searches the web without a question, and no rule covers it. The search goes to Google, which has the conversation anyway.
 - The stop after an unasked step comes after that step. It limits a broken client to one.
 - The rules rest on how two clients behave today. The tests in the repository use scripted clients, so a new version of a real one needs the night played again with it.
+
+## Amendment, 2026-12-26: Google runs commands in the sandbox
+
+I planned this for 1.2.0 and included it in the 1.3.0 candidate. [ADR 0091](0091-run-the-nights-programs-in-one-sandbox.md) gives a writing Google turn the tool `run_command`, where the thread lets commands run. The rules here stay as they are, and they still refuse the client's own shell. Grok gets no commands yet.

@@ -37,7 +37,14 @@ import {
   SnapshotSchema,
   SnapshotScopeSchema,
 } from '@crewkite/contracts';
-import { type BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
+import {
+  type BrowserWindow,
+  dialog,
+  ipcMain,
+  safeStorage,
+  shell,
+  systemPreferences,
+} from 'electron';
 import { attachRequest } from '../shared/attach.ts';
 import { attachmentTarget, PREVIEW_EXTENSIONS } from '../shared/open-file.ts';
 import { ComposerFiles } from './attach.ts';
@@ -56,6 +63,7 @@ import {
 } from './local-token.ts';
 import { McpVault, supplyMcp } from './mcp-vault.ts';
 import { Revivals } from './night.ts';
+import { PassKeeper } from './night-pass.ts';
 import {
   CommandReceipts,
   discardHeld,
@@ -66,7 +74,12 @@ import {
   syncDirectory,
 } from './receipts.ts';
 import { saveResultsFile } from './results-save.ts';
-import { type DesktopController, desktopActor, offlineNotice } from './runtime.ts';
+import {
+  connectionNotice,
+  type DesktopController,
+  desktopActor,
+  offlineNotice,
+} from './runtime.ts';
 import { saveTextFile } from './save-file.ts';
 import { assertSender, openExternalLink } from './security.ts';
 
@@ -112,11 +125,13 @@ export function installBridge(
   }
   // Keys of commands sent and not yet answered, counted, since a retry can send a key again.
   const inFlight = new Map<string, number>();
-  async function send(command: Command) {
+  /** `fromWindow` is for what the person just did there, never for a command read from a file. */
+  async function send(command: Command, fromWindow = false) {
     const active = client;
     if (!active || (connection.kind === 'connection' && connection.state !== 'connected'))
       throw new Error('The controller is offline. Reconnect before sending a command.');
-    const dispatch = async () => CommandResultSchema.parse(await active.command(command));
+    const dispatch = async () =>
+      CommandResultSchema.parse(await active.command(command, fromWindow));
     inFlight.set(command.key, (inFlight.get(command.key) ?? 0) + 1);
     try {
       if (!('expectedRevision' in command)) return await dispatch();
@@ -201,13 +216,69 @@ export function installBridge(
       notice({ kind: 'export', artifactId: artifact.id, outcome: 'failed' });
     }
   }
-  async function execute(command: Command, assertCurrent: () => void) {
+  /** Reads through the controller, or null when it did not answer with this kind of data. */
+  async function readData<K extends NonNullable<CommandResult['data']>['kind']>(
+    command: 'ReadAway' | 'ReadNightPass',
+    kind: K,
+  ) {
+    if (!client) return null;
+    const read = CommandResultSchema.parse(
+      await client.command(
+        CommandSchema.parse({
+          protocol: 1,
+          key: createCommandKey(),
+          actor: desktopActor,
+          command,
+          payload: {},
+        }),
+      ),
+    );
+    if (!applied(read) || read.data?.kind !== kind) return null;
+    return read.data as Extract<NonNullable<CommandResult['data']>, { kind: K }>;
+  }
+  // Touch ID has room for a short reason. Show the destination and rollback choice for
+  // each project in the system dialog before asking for a fingerprint.
+  const pass = new PassKeeper(async ({ reason, message, detail }) => {
+    const touch = process.platform === 'darwin' && systemPreferences.canPromptTouchID();
+    const { response } = await dialog.showMessageBox(window, {
+      type: 'question',
+      message,
+      detail,
+      buttons: ['Cancel', touch ? 'Continue to Touch ID' : 'Open the pass'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (response !== 1) return false;
+    if (!touch) return true;
+    return systemPreferences.promptTouchID(reason).then(
+      () => true,
+      () => false,
+    );
+  });
+  /** Gives the open night pass to a controller that took over from one that died. */
+  async function givePassBack() {
+    const payload = pass.again();
+    if (!payload || !client) return;
+    await client.command(
+      CommandSchema.parse({
+        protocol: 1,
+        key: createCommandKey(),
+        actor: desktopActor,
+        expectedRevision: 0,
+        command: 'OpenNightPass',
+        payload,
+      }),
+      true,
+    );
+  }
+  async function execute(command: Command, assertCurrent: () => void, fromWindow = false) {
     const exportResult =
       command.command === 'ExportPatch' ||
       (command.command === 'ResolveApproval' &&
         command.payload.decision === 'approved' &&
         command.payload.binding.action === 'export-patch');
-    const result = await send(command);
+    const result = await send(command, fromWindow);
+    if (applied(result)) pass.heard(command, result);
     if (exportResult) await save(result, assertCurrent);
     return result;
   }
@@ -330,6 +401,7 @@ export function installBridge(
       const result = CommandResultSchema.parse(await client.command(command));
       if (command.command === 'ConfigureLocal' && applied(result))
         await tokens.reconcile().catch(() => {});
+      if (applied(result)) pass.heard(command, result);
       if (command.command === 'SetAway') onAway();
       assertSender(event, window);
       return result;
@@ -400,7 +472,18 @@ export function installBridge(
         )
           throw new Error('The setup operation changed. Read its current state before stopping.');
       }
-      const result = await execute(command, () => assertSender(event, window));
+      if (command.command === 'OpenNightPass') {
+        const away = await readData('ReadAway', 'away');
+        if (!away?.active || !away.record)
+          throw new Error('Leave first. A night pass ends as you return.');
+        const read = await readData('ReadNightPass', 'night-pass');
+        if (!read) throw new Error('The controller is offline.');
+        assertSender(event, window);
+        command.payload.since = away.record.since;
+        await pass.approve(command.payload, read);
+        assertSender(event, window);
+      }
+      const result = await execute(command, () => assertSender(event, window), true);
       const removed = removedBy(command, result);
       if (removed) {
         dropRemoved(receipts, removed);
@@ -952,9 +1035,10 @@ export function installBridge(
       client = await controller.connect();
       if (window.isDestroyed()) return;
       await handOver().catch(() => {});
+      await givePassBack().catch(() => {});
       if (window.isDestroyed()) return;
       client.onConnection((state) => {
-        connection = { kind: 'connection', state, reconnectAvailable: state === 'offline' };
+        connection = connectionNotice(state, controller.startedHere);
         notice(connection);
       });
       client.onReconnectExhausted(() => {
@@ -1006,20 +1090,10 @@ export function installBridge(
   return {
     /** Whether the person is away and what still runs, or null while the controller is offline. */
     async readAway(): Promise<AwayRead | null> {
-      if (!client) return null;
-      const read = CommandResultSchema.parse(
-        await client.command(
-          CommandSchema.parse({
-            protocol: 1,
-            key: createCommandKey(),
-            actor: desktopActor,
-            command: 'ReadAway',
-            payload: {},
-          }),
-        ),
-      );
-      if (!applied(read) || read.data?.kind !== 'away') return null;
-      const { kind: _kind, ...away } = read.data;
+      const read = await readData('ReadAway', 'away');
+      if (!read) return null;
+      const { kind: _kind, ...away } = read;
+      pass.seen(away);
       return away;
     },
   };

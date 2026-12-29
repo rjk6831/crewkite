@@ -17,6 +17,7 @@ import { googleMcpEntries } from '../../chat/mcp-servers.ts';
 import { changesClientSettings } from '../../chat/night-files.ts';
 import { attachedLine, attachedSection, stripTurnNotes } from '../../chat/prompt.ts';
 import { fileInScratch } from '../../chat/read-only-command.ts';
+import { withGitCeiling } from '../../host/git-ceiling.ts';
 import { groupAbsent } from '../../host/worker.ts';
 import {
   type AcpConnection,
@@ -321,7 +322,11 @@ export function xaiChatAdapter(deps: {
           }
           let environment: NodeJS.ProcessEnv;
           try {
-            environment = xaiTurnEnvironment(request.environment);
+            environment = withGitCeiling(
+              xaiTurnEnvironment(request.environment),
+              request.scratch.directory,
+              request.noRepository,
+            );
           } catch (error) {
             finish(
               'error',

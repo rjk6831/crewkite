@@ -2763,6 +2763,12 @@ test("a slice's lane takes the review rounds, the fixer and the fix limit its re
       row.want,
       row.name,
     );
+    const fixes = row.want.filter(([role]) => role === 'fixer').length;
+    const planned = read.turns.find((turn) => turn.role === 'orchestrator')?.startedAt;
+    assert.deepEqual(service.landingFixes(taskId), { since: planned, fixes }, row.name);
+    // What never merged is no new work, whatever the part's turns wrote in their own copy.
+    store.db.exec("UPDATE chat_plan_slices SET body=json_set(body,'$.merged',json('null'))");
+    assert.deepEqual(service.landingFixes(taskId), { since: '', fixes }, row.name);
     assert.equal(read.messages.at(-1)?.text, row.line, row.name);
   }
 });
@@ -4114,6 +4120,7 @@ test('a turn on an API connection at its budget is refused unsent, and a running
       ],
     ],
   });
+  const spent: { taskId: string; line: string }[] = [];
   // The client reports $20 for every turn it runs.
   const adapter: ChatAdapter = {
     ...scripted,
@@ -4132,6 +4139,7 @@ test('a turn on an API connection at its budget is refused unsent, and a running
   const thread = standalone(t, {
     adapters: new Map([['openai', adapter]]),
     timeZone: 'UTC',
+    budgetSpent: (event) => spent.push(event),
   });
   assignConnection(
     thread.store,
@@ -4180,10 +4188,10 @@ test('a turn on an API connection at its budget is refused unsent, and a running
   });
   assert.equal(scripted.requests.length, 1);
   assert.equal(thread.read().turns.length, 1);
-  assert.equal(
-    thread.read().messages.at(-1)?.text,
-    `API billing reached its monthly budget of $10, with $20.00 spent this month. ${choices}`,
-  );
+  const line = 'API billing reached its monthly budget of $10, with $20.00 spent this month.';
+  assert.equal(thread.read().messages.at(-1)?.text, `${line} ${choices}`);
+  // The queued message was work that stopped. The send the person made was answered on the spot.
+  assert.deepEqual(spent, [{ taskId: thread.taskId, line }]);
 });
 
 // Claim: a plan slice a budget holds stops the plan with a line that names the budget, from the
@@ -4210,6 +4218,7 @@ test('a budget-held slice stops its plan naming the budget, before and after a r
   };
   const reply = textReply(`\`\`\`json plan\n${JSON.stringify(plan)}\n\`\`\``);
   const stops: (string | undefined)[] = [];
+  const spent: string[] = [];
   for (const restarts of [false, true]) {
     const now = createTestClock().now();
     const connectionId = 'con_01KA0000000000000000000003';
@@ -4223,6 +4232,7 @@ test('a budget-held slice stops its plan naming the budget, before and after a r
         families: [familyEntry('openai', 80, null, now), familyEntry('anthropic', 80, null, now)],
       }),
       timeZone: 'UTC',
+      budgetSpent: ({ line }) => spent.push(line),
     });
     const { store, service, taskId } = thread;
     assignConnection(store, taskId, 'builder', apiConnection(connectionId, 'openai', now));
@@ -4264,4 +4274,6 @@ test('a budget-held slice stops its plan naming the budget, before and after a r
   const stop =
     "Plan stopped: slice 1 is held, since OpenAI's API connection reached its monthly budget. Raise budget, wait for next month or choose a provider by hand.";
   assert.deepEqual(stops, [stop, stop]);
+  const line = "OpenAI's API connection reached its monthly budget.";
+  assert.deepEqual(spent, [line, line]);
 });

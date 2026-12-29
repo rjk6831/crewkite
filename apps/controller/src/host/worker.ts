@@ -31,6 +31,7 @@ import {
 } from './check-ownership.ts';
 import { gitCeiling } from './git-ceiling.ts';
 import { groupAbsent, signalGroup, spawn as spawnProcess } from './process-group.ts';
+import { runsProjectCode } from './project-code.ts';
 
 export { groupAbsent };
 
@@ -243,6 +244,8 @@ export type StreamingCommandOptions = Readonly<{
   argv: readonly string[];
   directory: string;
   environment: Readonly<Record<string, string>>;
+  /** What starts the command inside the sandbox. The launch record keeps the command itself. */
+  through?: Readonly<{ executable: string; argv: readonly string[] }>;
   /** The usage reader supplies the directory bound to its accepted scope. */
   usageProfile?: { directory: string; clientVersion: string; sessionId: string };
   lifecycle: OwnedCommandLifecycle;
@@ -293,6 +296,7 @@ export class OwnedWorker {
     }
     ticket.acknowledge(this.child);
     this.group = this.child.pid ?? 0;
+    runsProjectCode(this.group);
     this.exited = new Promise((resolve) => {
       this.child.once('exit', (code, signal) =>
         resolve({ code, signal, quiescent: this.group > 0 && groupAbsent(this.group) }),
@@ -430,7 +434,8 @@ export class OwnedCommand {
         commandDirectory(launch.cwd);
         verifyOwnedCommandExecutable(launch.executable, launch.executableSha256);
         ticket = enrollCheckRoot('fixture', true);
-        this.child = spawnProcess(launch.executable, [...launch.argv], {
+        const { executable, argv } = options.through ?? launch;
+        this.child = spawnProcess(executable, [...argv], {
           cwd: launch.cwd,
           detached: true,
           stdio: ['pipe', 'pipe', 'pipe'],
@@ -458,6 +463,11 @@ export class OwnedCommand {
       });
     }
     this.group = this.child.pid ?? 0;
+    // git, gh and the usage reader run CrewKite's own requests. Anything else is the project's.
+    const own =
+      streaming &&
+      (options.usageProfile || ['git', 'gh'].includes(programName(options.executable)));
+    if (!own) runsProjectCode(this.group);
     this.ownsGroup = streaming && this.group > 0;
     // A spawn with no pid created no process. Node reports its error on a later tick.
     if (!this.group) this.recordUnlaunched();

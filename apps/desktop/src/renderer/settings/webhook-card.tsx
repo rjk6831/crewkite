@@ -29,8 +29,9 @@ async function readAddress(source: Source) {
 
 /**
  * One webhook address. The controller posts a small JSON event to it when a thread needs approval,
- * finishes, fails or stops at a limit. The controller checks the address before it saves, and the
- * card reads it back after a save, since a save answers without the address.
+ * finishes, fails, stops at a limit or has a landing that lands or is held. The controller checks
+ * the address before it saves, and the card reads it back after a save, since a save answers
+ * without the address.
  */
 export function WebhookCard({ source }: { source?: Source }) {
   const ids = useId();
@@ -93,9 +94,10 @@ export function WebhookCard({ source }: { source?: Source }) {
             <span className="st-name">Address</span>
             <small className="st-hint">
               CrewKite posts the event, thread title, time and one line when a thread needs
-              approval, finishes, fails or stops at a limit, and when a loop pauses or stops. Events
-              are sent while CrewKite is running, whether or not the thread is on screen. No source,
-              transcript or key is sent. Leave it empty to turn it off.
+              approval, finishes, fails or stops at a limit, when a landing lands or is held, and
+              when a loop pauses or stops. Events are sent while CrewKite is running, whether or not
+              the thread is on screen. No source, transcript or key is sent. Leave it empty to turn
+              it off.
             </small>
           </label>
           <div className="st-controls">

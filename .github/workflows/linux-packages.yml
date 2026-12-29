@@ -84,11 +84,33 @@ jobs:
       - &desktop
         name: Install pinned desktop runtime
         run: pnpm desktop:install
+      - &sandbox-tools
+        name: Install the sandbox tools
+        timeout-minutes: 3
+        run: |
+          sudo apt-get install --yes --no-install-recommends bubblewrap socat ripgrep
+          bwrap --version
+          socat -V
+          rg --version
+          bash .github/scripts/ci-bubblewrap.sh
+      # The runner keeps its own protections on. Where they keep a sandbox from starting, this job
+      # fails and says so, because then nothing here proved the sandbox.
+      - name: Check that a sandbox starts
+        id: sandbox
+        run: |
+          if ! bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc true; then
+            limit="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo unknown)"
+            echo "::error title=The sandbox is not proven::Bubblewrap cannot start a sandbox on this runner, so its tests cannot pass. kernel.apparmor_restrict_unprivileged_userns is ${limit}, and 1 means that a program needs an AppArmor profile for user namespaces. The runner's protections stay on. Use a runner that allows Bubblewrap with them."
+            exit 1
+          fi
       - name: Run test shard
+        # A failed probe keeps the job red. Run the shard to keep its other results.
+        if: success() || (failure() && steps.sandbox.outcome == 'failure')
         timeout-minutes: 12
         run: pnpm test
         env:
           CREWKITE_TEST_SHARD: ${{ matrix.shard }}/3
+          CREWKITE_SANDBOX_TESTS: required
           PROVENANCE_PATTERN: ${{ vars.PROVENANCE_PATTERN }}
 
   package:
@@ -108,6 +130,7 @@ jobs:
       - *tools
       - *dependencies
       - *desktop
+      - *sandbox-tools
       - name: Check source
         timeout-minutes: 12
         run: pnpm lint && pnpm types && pnpm policy && pnpm build

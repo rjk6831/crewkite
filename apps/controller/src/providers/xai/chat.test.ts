@@ -264,3 +264,11 @@ test('a builder turn reaches the prompt, and a refused model never launches', as
     true,
   );
 });
+
+test('the client starts with Git held to the scratch copy, and at night away from any .git in it', async () => {
+  const day = await run('xai-turn');
+  assert.ok(day.launched.GIT_CEILING_DIRECTORIES);
+  assert.equal(day.launched.GIT_DIR, undefined);
+  const night = await run('xai-turn', { noRepository: '/none/here' });
+  assert.equal(night.launched.GIT_DIR, '/none/here');
+});

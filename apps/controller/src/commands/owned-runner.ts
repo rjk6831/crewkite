@@ -28,6 +28,8 @@ export function createOwnedProjectCommandRunner(options: {
   deadlineMs: number;
   schedule?: Schedule;
   now?: () => number;
+  /** Starts the command inside the sandbox. */
+  through?: StreamingCommandOptions['through'];
   create?: (options: StreamingCommandOptions) => Owner;
 }): OwnedProjectCommandRunner {
   if (
@@ -61,6 +63,7 @@ export function createOwnedProjectCommandRunner(options: {
         argv: request.argv,
         directory: request.cwd,
         environment: request.environment,
+        ...(options.through ? { through: options.through } : {}),
         lifecycle,
       });
       if (!owner.stdoutStream || !owner.stderrStream)

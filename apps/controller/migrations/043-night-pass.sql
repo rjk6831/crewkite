@@ -1,0 +1,3 @@
+-- From here on a project's rules hold its hooks, a landing its place in line, the way back and its
+-- streak, and the time away the projects of its night pass. No table changes. 1.2.0 cannot read
+-- those records, so the number makes it refuse the database, and gives a home its copy from before.

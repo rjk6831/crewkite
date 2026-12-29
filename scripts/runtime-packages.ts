@@ -175,6 +175,8 @@ export type StorePackage = RuntimePackage & {
    * a package whose published files carry none. The package's own file wins when it has one.
    */
   notice?: string;
+  /** Folders of the package that the copy leaves out, because this computer never runs them. */
+  without?: string[];
 };
 
 /** Reads a bounded package manifest without following a link at its last step. */
@@ -241,9 +243,12 @@ const storeName = (pin: RuntimePackage) => `${pin.name.replace('/', '+')}@${pin.
 /** The folder pnpm writes for a package's command shims, which a runtime copy leaves out. */
 const binShim = (path: string) =>
   path === 'node_modules' || /^node_modules\/\.bin(?:\/|$)/.test(path);
-/** A package's files as copied: every entry but the command shims. */
-const payload = (inventory: TreeInventory) =>
-  JSON.stringify(inventory.entries.filter((entry) => !binShim(entry.path)));
+/** An entry the copy leaves out: a command shim, or one the package's pin names. */
+const leftOut = ({ without = [] }: StorePackage, path: string) =>
+  binShim(path) || without.some((folder) => path === folder || path.startsWith(`${folder}/`));
+/** A package's files as copied. */
+const payload = (pin: StorePackage, inventory: TreeInventory) =>
+  JSON.stringify(inventory.entries.filter((entry) => !leftOut(pin, entry.path)));
 
 export async function copyRuntimeStore(options: {
   source: string;
@@ -267,7 +272,9 @@ export async function copyRuntimeStore(options: {
       !/^\d+\.\d+\.\d+$/.test(pin.version) ||
       !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(pin.license) ||
       (pin.notice !== undefined &&
-        (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(pin.notice) || pin.notice.split('/').includes('..')))
+        (!/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(pin.notice) ||
+          pin.notice.split('/').includes('..'))) ||
+      pin.without?.some((folder) => !/^[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9-]*)*$/.test(folder))
     )
       throw new Error('Runtime package qualification is invalid.');
   type Found = {
@@ -332,6 +339,10 @@ export async function copyRuntimeStore(options: {
       )
     )
       throw new Error('Runtime package contains an unqualified nested installation.');
+    // A folder that moved in a new version must not come along unseen.
+    for (const folder of pin.without ?? [])
+      if (!inventory.entries.some((item) => item.path === folder && item.kind === 'directory'))
+        throw new Error(`Runtime package has no folder ${folder}: ${id}.`);
     const own = inventory.entries.some(
       (item) => item.path === pin.license && item.kind === 'file' && item.bytes > 0,
     );
@@ -363,15 +374,18 @@ export async function copyRuntimeStore(options: {
   for (const [id, { pin, path, inventory, license }] of found) {
     assert.equal((await inventoryTree(path, options.budget)).hash, inventory.hash);
     await mkdir(dirname(target(id)), { recursive: true });
-    // The installer's own command shims stay behind; nothing in the package needs them.
+    // The installer's own command shims stay behind too; nothing in the package needs them.
     await cp(path, target(id), {
       recursive: true,
       force: false,
       errorOnExist: true,
       verbatimSymlinks: true,
-      filter: (entry) => !binShim(relative(path, entry)),
+      filter: (entry) => !leftOut(pin, relative(path, entry).split(sep).join('/')),
     });
-    assert.equal(payload(await inventoryTree(target(id), options.budget)), payload(inventory));
+    assert.equal(
+      payload(pin, await inventoryTree(target(id), options.budget)),
+      payload(pin, inventory),
+    );
     copied.push({ name: pin.name, version: pin.version, license });
   }
   // Each package finds its dependencies beside it, as relative links that move with the store.
@@ -387,9 +401,12 @@ export async function copyRuntimeStore(options: {
     inside(destination, await realpath(dirname(alias)));
     await symlink(relative(dirname(alias), target(id)), alias);
   }
-  for (const [id, { path, inventory }] of found) {
+  for (const [id, { pin, path, inventory }] of found) {
     assert.equal((await inventoryTree(path, options.budget)).hash, inventory.hash);
-    assert.equal(payload(await inventoryTree(target(id), options.budget)), payload(inventory));
+    assert.equal(
+      payload(pin, await inventoryTree(target(id), options.budget)),
+      payload(pin, inventory),
+    );
   }
   return copied;
 }

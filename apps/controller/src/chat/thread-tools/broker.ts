@@ -18,6 +18,7 @@ import {
   ThreadTurnsResultSchema,
 } from '@crewkite/contracts';
 import { z } from 'zod';
+import type { SandboxedCommand } from '../sandboxed-command.ts';
 import type { ThreadReads } from '../thread-reader.ts';
 
 // The controller side of the thread tools. A cloud client starts server.ts as its MCP server for
@@ -64,13 +65,26 @@ export const THREAD_TOOLS = {
 } as const;
 export type ThreadToolName = keyof typeof THREAD_TOOLS;
 
+/**
+ * The one tool that is no read. A turn has it while the person is away and CrewKite runs its
+ * commands in the sandbox (Proposed ADR 0091). The answer is text, as a shell would show it.
+ */
+export const RUN_COMMAND = 'run_command';
+export const RUN_COMMAND_TOOL = {
+  description:
+    'Run a shell command in the project copy, in a sandbox: it can change files in the copy, and it has no keys and no network unless the person listed a site. Returns the exit code and the last lines of output. Each command starts in the top folder of the copy and has nine minutes.',
+  args: z.strictObject({
+    command: z.string().min(1).max(8192).describe('The command line, read by bash.'),
+  }),
+} as const;
+
 /** Asked for the turn that is reading. Its text is fixed, so the answer may pass it on. */
 export class AskingTurnError extends Error {
   constructor() {
     super('That id is the turn asking, which has no reply yet. Read an earlier turn.');
   }
 }
-const toolNames = Object.keys(THREAD_TOOLS) as [ThreadToolName, ...ThreadToolName[]];
+const toolNames = [RUN_COMMAND, ...(Object.keys(THREAD_TOOLS) as ThreadToolName[])] as const;
 
 // A 200 entry trace at its field limits, JSON escaped, stays under this.
 export const BROKER_LINE_BYTES = 1024 * 1024;
@@ -174,6 +188,19 @@ export async function answer(
   return { result: clean.data };
 }
 
+/** Runs one command for a turn that has the tool. A command that failed reads as an error. */
+async function runCommand(run: SandboxedCommand | undefined, raw: unknown): Promise<BrokerReply> {
+  const args = RUN_COMMAND_TOOL.args.safeParse(raw ?? {});
+  if (!run) return { error: `This turn has no ${RUN_COMMAND}.` };
+  if (!args.success) return { error: `The arguments do not match ${RUN_COMMAND}.` };
+  try {
+    const { ok, text } = await run(args.data.command);
+    return ok ? { result: text } : { error: text };
+  } catch {
+    return { error: 'The command could not run.' };
+  }
+}
+
 /** One short socket per controller home, in the directory the control socket shares. */
 export const threadToolsSocket = (home: string, temporary = tmpdir()): string =>
   homeSocketPath(home, 'thread-tools', temporary);
@@ -187,6 +214,8 @@ type Turn = {
    * `mcp_<server>_<tool>` and nothing else then reports a name no other server can have.
    */
   ownName?: boolean;
+  /** Runs the turn's commands in the sandbox. A turn without it is not offered the tool. */
+  run?: SandboxedCommand;
 };
 type Grant = Omit<Turn, 'ownName'> & { socket: Socket | null };
 const digest = (token: string) => createHash('sha256').update(token).digest('hex');
@@ -294,7 +323,7 @@ export class ThreadToolsBroker {
         }
         found.socket = socket;
         grant = found;
-        send({ ok: true });
+        send({ ok: true, ...(found.run ? { run: true } : {}) });
         return;
       }
       const call = CallSchema.safeParse(value);
@@ -302,9 +331,13 @@ export class ThreadToolsBroker {
         socket.destroy();
         return;
       }
-      const reader = grant.reader;
+      const { reader, run } = grant;
+      const { id, tool, args } = call.data;
+      // One at a time, so a turn never has two commands in its copy.
       chain = chain.then(async () => {
-        send({ id: call.data.id, ...(await answer(reader, call.data.tool, call.data.args)) });
+        const reply =
+          tool === RUN_COMMAND ? await runCommand(run, args) : await answer(reader, tool, args);
+        send({ id, ...reply });
       });
     });
   }

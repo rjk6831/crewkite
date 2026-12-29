@@ -37,6 +37,7 @@ import {
   type ChatGrantRoute,
   type ChatHandoffMode,
   type ChatInstructionsRead,
+  type ChatLanding,
   type ChatMentionsRead,
   type ChatMessage,
   type ChatModelSelection,
@@ -90,6 +91,7 @@ import {
   type Project,
   RemoteEffectKindSchema,
   rankFamilies,
+  type SandboxLimits,
   SpendSchema,
   scrubSecrets,
   selectGraph,
@@ -131,7 +133,7 @@ import {
   resolutionBrief,
   writeMerge,
 } from '../github/conflicts.ts';
-import type { RemoteEffects } from '../github/effects.ts';
+import type { LandingConfirmer, RemoteEffects } from '../github/effects.ts';
 import { PolicyRefused, policyBlocked, repositoryPolicy } from '../github/policy.ts';
 import {
   type DependencyPreparer,
@@ -140,6 +142,7 @@ import {
   staleReason,
 } from '../host/dependencies.ts';
 import { signalGroup } from '../host/process-group.ts';
+import { projectCodeRuns } from '../host/project-code.ts';
 import { PROJECT_FOLDER_UNREADABLE } from '../host/project-file.ts';
 import {
   applyPublication,
@@ -149,6 +152,7 @@ import {
   preparePublication,
   refValue,
 } from '../host/publication.ts';
+import type { Sandbox } from '../host/sandbox.ts';
 import {
   blobToFile,
   type CandidateHash,
@@ -160,6 +164,7 @@ import {
   treeFromScratch,
 } from '../host/source.ts';
 import { defaultSchedule, groupAbsent, type Schedule } from '../host/worker.ts';
+import type { FileWait } from '../landing/files.ts';
 import { usageNotice } from '../providers/anthropic/usage-notice.ts';
 import {
   type ClientFiles,
@@ -219,10 +224,12 @@ import {
 import {
   AWAY_REPLY,
   type Away,
+  type AwayCommands,
   awayContext,
   type CutOff,
   type HeldAtNight,
   heldFailure,
+  undoneLine,
   withoutCommands,
 } from './away.ts';
 import type { ChangeCommandHost } from './change-commands.ts';
@@ -254,6 +261,7 @@ import {
   watchCopy,
   withRun,
 } from './checks.ts';
+import { ClientSettings, type Reach, type Undone } from './client-settings.ts';
 import { budgetRefusal, connectionRefusal, otherUsedAccount, UNREPORTED } from './connections.ts';
 import {
   dropStaged,
@@ -273,9 +281,18 @@ import {
   pushGone,
   readChatBranchStatus,
   reconcilePush,
+  type ToolRunner,
   toolRunner,
 } from './git.ts';
 import { searchHistory } from './history-search.ts';
+import {
+  type LandingAccept,
+  type LandingAccepted,
+  type LandingFacts,
+  type LandingReview,
+  type LandingStep,
+  landingChain,
+} from './landing-port.ts';
 import { type McpRegistry, UNNAMED_SERVERS } from './mcp-servers.ts';
 import { createMentionIndex, readInstructions as readInstructionFiles } from './mentions.ts';
 import type { PlanInputs } from './plan.ts';
@@ -327,12 +344,14 @@ import {
 } from './prompt.ts';
 import { fileInScratch, readOnlyCommand } from './read-only-command.ts';
 import { failedByRestart, restartFailure, unconfirmedOwner } from './restart-failure.ts';
+import { ownFolders, runSandboxed, type SandboxedCommand, TURN_OVER } from './sandboxed-command.ts';
 import { soloReview } from './saved-crews.ts';
 import { copyScratch } from './scratch-copy.ts';
 import { chatScratchDirectory, claimScratchDirectory } from './scratch-folder.ts';
 import { sideBrief } from './side-brief.ts';
 import { turnAllowsSubagents } from './subagents.ts';
 import { createThreadReader, editPathValues, type ThreadReads } from './thread-reader.ts';
+import { RUN_COMMAND } from './thread-tools/broker.ts';
 import { THREAD_TOOLS_ABSENT } from './thread-tools/turn.ts';
 import {
   ACCEPTING_WHY,
@@ -441,7 +460,15 @@ export type ChatServiceDeps = {
   /** The time the person is away. While it runs, a question nobody can answer is refused. */
   away?: Pick<
     Away,
-    'current' | 'refused' | 'heard' | 'restarted' | 'cutOff' | 'waiting' | 'unsettled' | 'carried'
+    | 'current'
+    | 'refused'
+    | 'undone'
+    | 'heard'
+    | 'restarted'
+    | 'cutOff'
+    | 'waiting'
+    | 'unsettled'
+    | 'carried'
   >;
   /**
    * Hears each fact a plan thread decides, inside the transaction that writes it: a plan and how
@@ -478,12 +505,30 @@ export type ChatServiceDeps = {
   checkDeadlineMs?: number;
   /** Starts each project check's process. Tests replace it; the default is the owned runner. */
   checkRunner?: OwnedProjectCommandRunner;
+  /** Holds the project checks where they have to stay in it. Without it none runs then. */
+  sandbox?: Sandbox;
+  /**
+   * A budget stopped work and no other provider takes it: an API budget, the cap on them all or a
+   * loop's own limit. A message the person sends into a spent budget is refused and not told here.
+   */
+  budgetSpent?: (event: { taskId: string; line: string }) => void;
+  /**
+   * The change that has to end before the thread writes `files`, where changes land by themselves.
+   * Null files are a part of a plan that names none.
+   */
+  filesHeld?: (taskId: string, files: readonly string[] | null) => FileWait | null;
+  /** The sites a project's checks may reach where changes land on their own, or null elsewhere. */
+  landingSites?: (projectId: string) => readonly string[] | null;
   /** Boot and machine digests. Each turn records them as it starts running. */
   launchIdentity?: LaunchIdentity;
   /** The projects' declared previews. Without it no screenshot check runs. */
   previews?: PreviewHost;
   /** The journal every push and pull request from the Changes tab goes through. */
   remoteEffects: RemoteEffects;
+  /** Runs the git that fetches a base. Tests replace it; the default is the person's own git. */
+  fetches?: ToolRunner;
+  /** Hears each Accept that ended, once its state is saved. A landing waits on it. */
+  attemptEnded?: (attempt: AcceptanceAttempt) => void;
   /**
    * The dependency copy for an Accept's checks. Without it the checks run with none, as they
    * would for a project that declares no dependencies.
@@ -645,6 +690,10 @@ type LiveTurn = {
   applied: PolicyLimit;
   /** The scratch copy the turn works in: the thread's, or its plan slice's own. */
   scratch: string;
+  /** What the copy tells clients to run, kept while a turn writes with nobody here. */
+  settings: ClientSettings | null;
+  /** The commands CrewKite runs for the turn: their process groups, and the end of all of them. */
+  commands: { groups: number[]; over: AbortController };
   /** The secret values of the person's servers this turn started, scrubbed from its result. */
   secrets: readonly string[];
   /** The turn carries servers its client does not name, so no policy change answers its asks. */
@@ -880,7 +929,7 @@ export class ChatService {
   private readonly deps: ChatServiceDeps;
   /** The zone whose calendar month an API budget covers, read once at start. */
   private readonly timeZone: string;
-  private readonly soloBefore = new Map<string, string>();
+  private readonly treeBefore = new Map<string, string>();
   private readonly live = new Map<string, LiveTurn>();
 
   activeRoutes(): ChatGrantRoute[] {
@@ -912,6 +961,8 @@ export class ChatService {
    * end has moved everything that follows it.
    */
   private readonly keptBack = new Map<string, string>();
+  /** The turns a budget kept back, with why, until they settle. */
+  private readonly overBudget = new Map<string, string>();
   /** Turns that wait for an answer about files their client acts on by itself, with the question. */
   private readonly fileAsks = new Map<
     LiveTurn,
@@ -999,7 +1050,31 @@ export class ChatService {
       launchIdentity: deps.launchIdentity,
       schedule: deps.schedule,
       runner: deps.checkRunner,
+      sandbox: (projectId) => {
+        const limits = this.checksSandbox(projectId);
+        return limits && { sites: limits.sites, by: deps.sandbox };
+      },
+      refused: (taskId, sites) => {
+        for (const site of sites)
+          deps.away?.refused(taskId, 'checks', `Reach ${site} from the project's checks`);
+      },
+      undone: (taskId, what) => this.undone(taskId, what),
     });
+  }
+
+  /** The sandbox a model's commands have to stay in while the person is away, or null. */
+  private nightSandbox() {
+    return this.deps.away?.current()?.sandbox ?? null;
+  }
+
+  /**
+   * The sandbox a project's checks have to run in, or null. Where changes land on their own nobody
+   * has read the code a check runs, so it stays in the sandbox by day as well (ADR 0087).
+   */
+  private checksSandbox(projectId: string): SandboxLimits | null {
+    const night = this.nightSandbox();
+    const own = this.deps.landingSites?.(projectId) ?? null;
+    return own ? { sites: [...new Set([...own, ...(night?.sites ?? [])])] } : night;
   }
 
   /**
@@ -1801,12 +1876,17 @@ export class ChatService {
    * row. `settled` gets the result inside the transaction that wrote the branch, so the controller
    * can put it in the command's receipt. Otherwise it reserves the thread, runs the checks on a
    * copy of the frozen tree and publishes later (acceptance.ts), so the result names the attempt.
+   *
+   * A `landing` accepts in the person's place (ADR 0087). It names the files it read, adds the
+   * project's landing checks, reads the commit before any check runs, and may put a later change
+   * on the branch it made itself.
    */
   accept(
     payload: Payload<'AcceptChatChanges'>,
     identity: GitIdentitySource | undefined,
     effects: Effects = [],
     settled?: (result: CommandResult) => void,
+    landing?: LandingAccept,
   ): CommandResult {
     const task = this.task(payload.taskId);
     if (!task) return blocked('task-not-found');
@@ -1846,9 +1926,10 @@ export class ChatService {
         'branch-moved',
         `${payload.branch} moved since this thread accepted it. Accept to a new branch.`,
       );
+    const extended = !onto && landing?.extend === base && existing === base ? base : undefined;
     // Git moves no files with a branch that is moved from outside. The checkout would show the
     // merge undone, and the next commit there would undo it.
-    const checkout = onto && checkoutOf(root, ref);
+    const checkout = (onto || extended) && checkoutOf(root, ref);
     if (checkout)
       return blocked(
         'branch-checked-out',
@@ -1856,7 +1937,7 @@ export class ChatService {
           ? `${payload.branch} is checked out in ${checkout}. Switch that folder to another branch, then accept.`
           : `Git still lists ${payload.branch} as checked out in ${checkout}, and that folder is gone. Run git worktree prune in the project, then accept.`,
       );
-    if (!onto && existing !== null)
+    if (!onto && !extended && existing !== null)
       return blocked('branch-exists', 'Choose an unused branch name.');
     const scratch = this.scratchDirectory(task.id);
     let listing: ReturnType<typeof listChanges>;
@@ -1912,6 +1993,14 @@ export class ChatService {
         'conflicts-unresolved',
         `Resolve the conflict markers in ${marked.join(', ')}, then accept.`,
       );
+    const items = [
+      ...stageChecks(thread, this.plans.checkStage(thread, 'accept')),
+      ...(landing?.checks ?? []),
+    ];
+    if (landing) {
+      const held = this.landingHolds(task, thread, landing, listing, partial.length > 0);
+      if (held) return blocked('landing-held', held);
+    }
     const at = this.deps.now();
     const policy = repositoryPolicy(this.deps.store, task.projectId);
     const rebase = policy.mergeMethod === 'rebase';
@@ -1922,7 +2011,6 @@ export class ChatService {
     clearAttemptFolders(this.deps.home, task.id);
     const id = `acc_${this.deps.id('msg').slice(4)}`;
     const { copy, repository } = attemptFolders(this.deps.home, task.id, id);
-    const items = stageChecks(thread, this.plans.checkStage(thread, 'accept'));
     const listed = listingDigest(base, listing);
     let tree: string;
     try {
@@ -1990,6 +2078,23 @@ export class ChatService {
         `The branch could not be built from the scratch copy. ${plain(error)}`,
       );
     }
+    if (landing) {
+      let judged: ReturnType<LandingAccept['judge']>;
+      try {
+        judged = landing.judge({ repository, commit: prepared.commitOid });
+      } catch (error) {
+        judged = { held: `The change could not be read whole. ${plain(error)}` };
+      }
+      if (judged && 'first' in judged) {
+        rmSync(repository, { recursive: true, force: true });
+        return blocked('landing-not-ready', judged.first);
+      }
+      if (judged) {
+        const refused = { ...attempt, refusal: 'landing-held' as const };
+        const words = judged.held;
+        return this.refuseAt(refused, repository, () => blocked('landing-held', words));
+      }
+    }
     const frozen: Frozen = {
       attempt,
       root,
@@ -2001,7 +2106,7 @@ export class ChatService {
       seen: '',
       prepared,
       parents,
-      expected: onto?.accepted,
+      expected: onto?.accepted ?? extended,
       at,
       fileCount,
       line: `${
@@ -2012,6 +2117,7 @@ export class ChatService {
             : `Merged ${onto.remote}/${onto.branch} into ${payload.branch}.`
       }${review.partialLine(partial)}`,
       merge: Boolean(merge),
+      added: landing?.checks ?? [],
     };
     // The design check reads the changed style files of the copy as it stands and keeps its run
     // with the thread's checks. Values that go around the system refuse before any command runs.
@@ -2108,7 +2214,8 @@ export class ChatService {
         if (approve) this.checks.approve(task.id, approve);
         this.runAttempt(frozen);
       });
-    if (!this.checksNeedAsk(thread, assessed)) {
+    // A landing got here only with checks the person allowed, in the thread or in its policy.
+    if (landing || !this.checksNeedAsk(thread, assessed)) {
       this.putAttempt({ ...frozen.attempt, state: 'checking' });
       go(effects, false);
     } else {
@@ -2196,6 +2303,13 @@ export class ChatService {
 
   private putAttempt(attempt: AcceptanceAttempt) {
     this.deps.store.putAcceptanceAttempt(attempt, this.deps.now());
+    const ended = this.deps.attemptEnded;
+    if (!ended || holds(attempt)) return;
+    queueMicrotask(() => {
+      if (this.closed) return;
+      const saved = this.deps.store.acceptanceAttempt(attempt.id);
+      if (saved && !holds(saved)) this.call(() => ended(saved));
+    });
   }
 
   /**
@@ -2383,7 +2497,10 @@ export class ChatService {
     prepared: boolean,
   ): boolean {
     const thread = this.thread(task.id);
-    const items = stageChecks(thread, this.plans.checkStage(thread, 'accept'));
+    const items = [
+      ...stageChecks(thread, this.plans.checkStage(thread, 'accept')),
+      ...frozen.added,
+    ];
     if (commandsDigest(thread, items, frozen.seen) !== attempt.commandsDigest) return true;
     if (choicesDigest(this.deps.store.db, task.id, frozen.listed) !== attempt.choicesDigest)
       return true;
@@ -2734,6 +2851,8 @@ export class ChatService {
     remote?: string;
     base: string;
     head?: string;
+    /** A landing takes a clean merge into the copy as well, and starts one fix on a conflict. */
+    landing?: { fix: boolean };
   }): Promise<CommandResult> {
     const task = this.task(request.taskId);
     if (!task) return blocked('task-not-found');
@@ -2753,7 +2872,7 @@ export class ChatService {
       return blocked('merge-check-running', 'A merge check is already running in this thread.');
     this.merging.add(task.id);
     try {
-      const fetched = await fetchBase(toolRunner(), {
+      const fetched = await fetchBase(this.deps.fetches ?? toolRunner(), {
         root,
         remote: input.remote,
         branch: input.base,
@@ -2870,7 +2989,7 @@ export class ChatService {
     taskId: string,
     accepted: string,
     onto: string,
-    input: { remote: string; base: string },
+    input: { remote: string; base: string; landing?: { fix: boolean } },
   ): CommandResult {
     const effects: Effects = [];
     const result = this.deps.store.transaction((): CommandResult => {
@@ -2893,17 +3012,20 @@ export class ChatService {
       const work = mkdtempSync(join(folder, 'merge-'));
       try {
         const merged = mergeOnto({ root, work, scratch, accepted, base: onto, label });
-        if (merged.state === 'clean')
-          return {
-            outcome: 'applied',
-            reason: 'merge-clean',
-            next: `${target} merges cleanly onto ${label} at ${onto.slice(0, 7)}.`,
-            data: { kind: 'chat-merge-check', state: 'clean', base: onto, paths: [] },
-          };
+        const clean: CommandResult = {
+          outcome: 'applied',
+          reason: 'merge-clean',
+          next: `${target} merges cleanly onto ${label} at ${onto.slice(0, 7)}.`,
+          data: { kind: 'chat-merge-check', state: 'clean', base: onto, paths: [] },
+        };
+        if (merged.state === 'clean' && !input.landing) return clean;
         if (merged.state === 'refused')
           return blocked('conflicts-need-checkout', refusedText(merged.refused));
-        const brief = resolutionBrief({ target, label, conflicts: merged.conflicts });
-        const paths = merged.conflicts.map((conflict) => conflict.path);
+        const conflicts = merged.state === 'clean' ? [] : merged.conflicts;
+        if (conflicts.length && input.landing?.fix === false)
+          return blocked('merge-conflicts', `${label} conflicts with ${target}.`);
+        const brief = resolutionBrief({ target, label, conflicts });
+        const paths = conflicts.map((conflict) => conflict.path);
         try {
           merged.write();
         } catch (error) {
@@ -2927,6 +3049,14 @@ export class ChatService {
           base: onto,
           pendingMerge: { remote: input.remote, branch: input.base, target, paths },
         });
+        if (merged.state === 'clean') {
+          this.appendEntry(task, {
+            kind: 'chat-system',
+            author: { kind: 'system', turnId: null },
+            text: `The copy took in ${label} at ${onto.slice(0, 7)}. Nothing conflicted.`,
+          });
+          return clean;
+        }
         const count = paths.length === 1 ? '1 file' : `${paths.length} files`;
         this.appendEntry(task, {
           kind: 'chat-system',
@@ -2936,7 +3066,7 @@ export class ChatService {
             16_384,
           ),
         });
-        const started = this.resolveTurn(task, saved, brief, effects);
+        const started = this.resolveTurn(task, saved, brief, effects, !!input.landing);
         if (started.outcome === 'blocked')
           return blocked(
             started.reason ?? 'fixer-not-started',
@@ -2960,18 +3090,26 @@ export class ChatService {
    * One fixer turn on the merged copy. A crew that reviews runs it as a fix step, so its checks
    * and review follow the way they follow any fix. Otherwise it is a single fixer turn.
    */
-  private resolveTurn(task: Task, thread: ChatThread, brief: string, effects: Effects) {
+  private resolveTurn(
+    task: Task,
+    thread: ChatThread,
+    brief: string,
+    effects: Effects,
+    landing?: boolean,
+  ) {
     const member = (role: string) =>
       thread.crew?.members.find((entry) => entry.role === role)?.selection;
     const newest = this.newestMainTurn(task.id);
     if (thread.flightMode !== 'manual' && member('reviewer') && newest) {
-      const chain = {
-        builderTurnId: newest.id,
-        step: 'fix',
-        reviewRounds: 0,
-        fixes: 0,
-        reason: null,
-      } as const;
+      const chain = landing
+        ? landingChain(newest.id, 'fix', true, MAX_FIXES)
+        : ({
+            builderTurnId: newest.id,
+            step: 'fix',
+            reviewRounds: 0,
+            fixes: 0,
+            reason: null,
+          } as const);
       this.crewStep(task, thread, chain, effects, undefined, brief);
       return { outcome: 'applied' } as const;
     }
@@ -2988,6 +3126,374 @@ export class ChatService {
       },
       effects,
     );
+  }
+
+  /**
+   * Why a landing's Accept waits for the person before anything is built, or null. The files must
+   * be the ones its gates read. A check the thread would ask about has no answer to give here,
+   * and the project's own landing checks were allowed when the person saved them.
+   */
+  private landingHolds(
+    task: Task,
+    thread: ChatThread,
+    landing: LandingAccept,
+    listing: ReturnType<typeof listChanges>,
+    partial: boolean,
+  ): string | null {
+    if (treeDigest(listing.candidates) !== landing.tree)
+      return 'The copy changed after it was read.';
+    if (partial) return 'You left hunks out of Accept, so the whole change waits for you.';
+    const own = stageChecks(thread, this.plans.checkStage(thread, 'accept'));
+    if (!own.length) return null;
+    const asked = this.checks.assess(task, thread, undefined, this.askItems(task, thread));
+    if (asked.changed.length)
+      return `What ${asked.changed[0]} runs changed since you turned it on.`;
+    return this.checksNeedAsk(thread, asked)
+      ? "The thread's checks need your permission. Allow them for the thread, then start it again."
+      : null;
+  }
+
+  /** The files the thread's plan names, or null when it has no plan or a part names none. */
+  landingNames(taskId: string): string[] | null {
+    return this.plans.names(taskId);
+  }
+
+  /** A plan may have waited for a file that another change held until now. */
+  landingFreed() {
+    this.plans.wake();
+  }
+
+  /** What a landing reads of the thread. Only a free thread has its copy read. */
+  landingFacts(taskId: string): LandingFacts | null {
+    const read = (): LandingFacts | null => {
+      const task = this.task(taskId);
+      if (!task) return null;
+      const { thread, left } = this.checkedThread(task);
+      const root = this.deps.projectPath(task.projectId) ?? null;
+      const busy =
+        !!thread.activeTurnId ||
+        left.length > 0 ||
+        crewRole(thread) !== null ||
+        this.plans.holds(thread) ||
+        this.checksBusy(taskId) ||
+        this.merging.has(taskId) ||
+        this.asking(taskId) ||
+        sentMessage(thread);
+      let copy: LandingFacts['copy'] = null;
+      if (!busy && root && thread.base && thread.scratchReady)
+        try {
+          const listing = listChanges(root, this.scratchDirectory(taskId), thread.base);
+          copy = {
+            stamp: { base: thread.base, tree: treeDigest(listing.candidates) },
+            files: listing.files,
+            paths: listing.entries.map(({ path }) => path),
+          };
+        } catch {
+          // A copy that does not read whole has no stamp, and nothing lands from it.
+        }
+      const turns = this.turns(taskId);
+      const member = (role: string) =>
+        thread.crew?.members.find((entry) => entry.role === role)?.selection ?? null;
+      return {
+        task,
+        thread,
+        root,
+        scratch: this.scratchDirectory(taskId),
+        busy,
+        newest: this.newestMainTurn(taskId),
+        repair: thread.crewChain?.landing !== undefined,
+        copy,
+        review: copy && this.landingReview(taskId, turns, copy.stamp),
+        writers: turns
+          .filter((turn) => writesScratch(turn.role))
+          .map(({ selection: { family, model }, role, startedAt }) => ({
+            family,
+            model,
+            role,
+            startedAt,
+          })),
+        reviewer: member('reviewer'),
+        fixer: member('fixer') ?? member('builder') ?? thread.selection,
+        checks: stageChecks(thread, this.plans.checkStage(thread, 'accept')),
+      };
+    };
+    return this.deps.store.inTransaction ? read() : this.deps.store.transaction(read);
+  }
+
+  /**
+   * When the person last wrote in the thread, '' for never, or null once the thread is gone. A
+   * side question runs beside the thread and is not a message to it.
+   */
+  landingWrote(taskId: string): string | null {
+    if (!this.task(taskId)) return null;
+    const wrote = this.deps.store.db
+      .prepare(
+        `SELECT json_extract(body,'$.at') AS at FROM conversation_entries WHERE task_id=?
+        AND json_extract(body,'$.kind')='user-message' AND json_extract(body,'$.by') IS NULL
+        AND id NOT IN (SELECT json_extract(body,'$.userMessageId') FROM chat_turns WHERE task_id=? AND ${SIDE_SQL})
+        ORDER BY sequence DESC LIMIT 1`,
+      )
+      .get(taskId, taskId);
+    const queued = this.thread(taskId).queued.findLast(({ role }) => role !== 'ask')?.at ?? '';
+    const said = (wrote?.at as string | undefined) ?? '';
+    return queued > said ? queued : said;
+  }
+
+  /** What was asked for in the thread, without the briefs CrewKite wrote itself. */
+  landingAsked(taskId: string): { messages: number; digest: string } {
+    const texts = this.deps.store.db
+      .prepare(
+        `SELECT json_extract(body,'$.text') AS text FROM conversation_entries WHERE task_id=?
+        AND json_extract(body,'$.kind')='user-message' AND json_extract(body,'$.by') IS NULL
+        ORDER BY sequence`,
+      )
+      .all(taskId)
+      .map(({ text }) => text as string);
+    return { messages: texts.length, digest: hashCanonical(texts) };
+  }
+
+  /**
+   * The person's last request that is known to have changed the files, and how many fixes finished
+   * since: the crew's, those on each part of a plan and in its closing review, and those for a
+   * conflict. A fix that was cut off and ran again finished once.
+   *
+   * Only proof of new work starts a new count: a finished turn of the person that CrewKite saw
+   * change a file, or a part of their plan that merged with files in it. A question, a message to
+   * a reviewer, a turn that did not finish and one CrewKite could not compare prove nothing.
+   * Continue goes on with the turn before it, so a fix stays a fix.
+   */
+  landingFixes(taskId: string): { since: string; fixes: number } {
+    type Ask = { id: string; person: boolean };
+    const fixes = new Set<string>();
+    const changed = new Set<string>();
+    let since = '';
+    let last: Ask | null = null;
+    let request: { startedAt: string; earlier: string[] } | null = null;
+    for (const turn of this.turns(taskId)) {
+      const message = this.findEntry(taskId, turn.userMessageId);
+      if (isSide(turn) || message?.kind !== 'user-message') continue;
+      const goesOn: boolean = !message.by && message.text === CONTINUE_TEXT;
+      const ask: Ask = goesOn && last ? last : { id: message.id, person: !message.by };
+      last = ask;
+      // A request that one provider began and another finished changed what either of them did.
+      if (turn.changed) changed.add(ask.id);
+      if (turn.state !== 'done') continue;
+      if (turn.role === 'fixer' && !ask.person) {
+        fixes.add(ask.id);
+        continue;
+      }
+      if (ask.person) request = { startedAt: turn.startedAt, earlier: [...fixes] };
+      const proof =
+        (ask.person && writesScratch(turn.role) && changed.has(ask.id)) ||
+        (turn.role === 'orchestrator' && this.planMerged(taskId, turn.id));
+      if (!request || !proof) continue;
+      for (const id of request.earlier) fixes.delete(id);
+      since = request.startedAt;
+      request = null;
+    }
+    return { since, fixes: fixes.size };
+  }
+
+  /** Whether a part of the turn's plan merged into the thread's copy with files in it. */
+  private planMerged(taskId: string, turnId: string): boolean {
+    return this.deps.store
+      .planSlices(taskId, turnId)
+      .some(({ merged }) => !!merged?.paths.length && !merged.resolveOnly);
+  }
+
+  /**
+   * The newest review of the files the copy holds, asked for by CrewKite's own brief. A message
+   * the person sent the reviewer asks for something else and never counts. A challenge of the
+   * same files that found something after that review stands in its place.
+   */
+  private landingReview(taskId: string, turns: readonly ChatTurn[], now: CopyStamp) {
+    let review: LandingReview | null = null;
+    for (const turn of turns) {
+      if (turn.role !== 'reviewer' && turn.role !== 'challenger') continue;
+      if (turn.state !== 'done' || turn.slice !== undefined) continue;
+      if (turn.copy?.tree !== now.tree || turn.copy.base !== now.base) continue;
+      const request = this.findEntry(taskId, turn.userMessageId);
+      if (request?.kind !== 'user-message' || request.by !== 'crewkite') continue;
+      const said = turn.assistantMessageId
+        ? (this.findEntry(taskId, turn.assistantMessageId)?.text ?? '')
+        : '';
+      const findings = statedFindings(said);
+      if (findings === null || (turn.role === 'challenger' && !findings)) continue;
+      review = {
+        turnId: turn.id,
+        family: turn.selection.family,
+        model: turn.selection.model,
+        findings,
+        text: this.findingText(turn),
+      };
+    }
+    return review;
+  }
+
+  /** Accept for a landing, with what follows the command run here. */
+  landingAccept(
+    taskId: string,
+    identity: GitIdentitySource | undefined,
+    landing: LandingAccept,
+  ): LandingAccepted {
+    const effects: Effects = [];
+    const result = this.deps.store.transaction(() =>
+      this.accept(
+        { taskId, branch: landing.branch, message: landing.message },
+        identity,
+        effects,
+        undefined,
+        landing,
+      ),
+    );
+    for (const effect of effects) this.call(effect);
+    const attempt = holdingAttempt(this.deps.store, taskId);
+    return result.outcome === 'applied' && attempt
+      ? { attempt }
+      : {
+          refused: result.next ?? 'Accept did not start.',
+          reason: result.reason ?? 'not-accepted',
+        };
+  }
+
+  /** Starts one crew step for a landing, or says why it could not. */
+  landingRepair(taskId: string, step: LandingStep): string | null {
+    const effects: Effects = [];
+    const refused = this.deps.store.transaction((): string | null => {
+      const task = this.task(taskId);
+      const thread = task && this.checkedThread(task).thread;
+      const builder =
+        this.turns(taskId).findLast((turn) => turn.role === 'assistant') ??
+        this.newestMainTurn(taskId);
+      if (!task || !thread || !builder) return 'The thread has no work to look at.';
+      if (thread.activeTurnId || this.checksBusy(taskId) || this.plans.holds(thread))
+        return 'The thread is busy.';
+      const chain = landingChain(builder.id, step.kind, hasReviewer(thread), MAX_FIXES);
+      this.crewStep(
+        task,
+        thread,
+        chain,
+        effects,
+        undefined,
+        step.kind === 'fix' ? step.brief : undefined,
+      );
+      const after = this.thread(taskId).crewChain;
+      return after?.step === 'stopped' ? (after.reason ?? `The ${step.kind} did not start.`) : null;
+    });
+    for (const effect of effects) this.call(effect);
+    return refused;
+  }
+
+  /** Takes the moved base into the copy, with one fix on a conflict where there is room for it. */
+  landingTakeBase(
+    taskId: string,
+    { fix, ...from }: { remote: string; base: string; fix: boolean },
+  ): Promise<CommandResult> {
+    return this.checkMerge({ taskId, ...from, landing: { fix } });
+  }
+
+  /** Fetch a branch, and read it while the fetched ref still keeps its commits. */
+  async landingFetch<Value>(
+    taskId: string,
+    from: { remote: string; base: string },
+    read: (root: string, tip: string) => Value,
+  ): Promise<{ value: Value } | { refused: string }> {
+    const task = this.task(taskId);
+    const root = task && this.deps.projectPath(task.projectId);
+    if (!root) return { refused: 'The project is gone.' };
+    if (!mergeTarget(from.remote, from.base))
+      return { refused: `${from.remote}/${from.base} is not a branch CrewKite can fetch.` };
+    if (this.merging.has(taskId)) return { refused: 'A merge check is running in this thread.' };
+    this.merging.add(taskId);
+    try {
+      const fetched = await fetchBase(this.deps.fetches ?? toolRunner(), {
+        root,
+        remote: from.remote,
+        branch: from.base,
+        taskId,
+      });
+      if ('reason' in fetched) return { refused: fetched.next };
+      return { value: read(root, fetched.commit) };
+    } catch (error) {
+      return { refused: plain(error) };
+    } finally {
+      this.merging.delete(taskId);
+      dropFetched(root, taskId);
+    }
+  }
+
+  /**
+   * Start the thread's next change from the commit its last one merged as. Both hold the same
+   * files, so the copy stays as it is and only what the change is read against moves.
+   */
+  landingMoveBase(taskId: string, from: string, to: string): boolean {
+    return this.deps.store.transaction(() => {
+      const task = this.task(taskId);
+      const root = task && this.deps.projectPath(task.projectId);
+      const thread = task && this.thread(taskId);
+      if (!task || !root || thread?.base !== from || thread.pendingMerge) return false;
+      if (thread.activeTurnId || this.checksBusy(taskId) || this.plans.holds(thread)) return false;
+      const tree = (commit: string) =>
+        git(root, ['rev-parse', '--verify', `${commit}^{tree}`]).toString();
+      if (tree(from) !== tree(to)) return false;
+      this.pinBase(task, root, to);
+      this.putThread(task, { ...this.thread(taskId), base: to });
+      return true;
+    });
+  }
+
+  /** What the thread shows of its landing. */
+  showLanding(taskId: string, landing: ChatLanding | null) {
+    const task = this.task(taskId);
+    if (!task) return;
+    const { landing: _before, ...thread } = this.thread(taskId);
+    this.putThread(task, landing ? { ...thread, landing } : thread);
+  }
+
+  /** One system line, inside the caller's transaction. */
+  landingLine(taskId: string, text: string) {
+    const task = this.task(taskId);
+    if (task)
+      this.appendEntry(task, {
+        kind: 'chat-system',
+        author: { kind: 'system', turnId: null },
+        text: fitText(text, 16_384),
+      });
+  }
+
+  /**
+   * The percent a provider has left for a turn in this role. Null when no reading says, and 100
+   * where no plan is metered: Local, or a role on an API connection, which has its own budget.
+   */
+  landingRoom(taskId: string, role: ChatRole, selection: ChatModelSelection): number | null {
+    if (selection.family === 'local' || this.route(taskId, role, selection.family)) return 100;
+    const entry = this.catalog(taskId, role).families.find(
+      ({ family }) => family === selection.family,
+    );
+    return entry ? tightestAllowance(entry, selection.model).percent : null;
+  }
+
+  /**
+   * Whether code that a model or a project wrote may run now, in any thread: a turn, a check, an
+   * Accept, a preview, or a process that one of them left behind. All of it runs as the person.
+   */
+  workRunning(): boolean {
+    if (this.live.size || this.shots.size || this.checks.anyRunning() || projectCodeRuns())
+      return true;
+    return this.deps.store.db
+      .prepare(
+        "SELECT task_id FROM chat_threads WHERE json_extract(body,'$.ownershipUnknown') IS NOT NULL",
+      )
+      .all()
+      .some((row) => {
+        const task = this.task(row.task_id as string);
+        return !!task && this.release(task).length > 0;
+      });
+  }
+
+  /** The push and pull request steps, confirmed by a landing where one is given. */
+  landingHost(landing?: LandingConfirmer): ChatGitHost {
+    return { ...this.gitHost(), ...(landing ? { landing } : {}) };
   }
 
   /**
@@ -3907,6 +4413,8 @@ export class ChatService {
       findings: (review) => statedFindings(review),
       reviewBrief: CREW_REVIEW,
       challengeBrief: CREW_CHALLENGE,
+      budgetSpent: (taskId, line) => this.budgetSpent(taskId, line),
+      filesHeld: (taskId, files) => this.deps.filesHeld?.(taskId, files) ?? null,
       creditsPaused: (taskId, selection, role, slice) =>
         this.creditsPausedOn(taskId, selection, role, slice),
       nextFamily: (taskId, from, role, facts, except) =>
@@ -4298,6 +4806,17 @@ export class ChatService {
           this.stopCrew(task, thread, thread.crewChain, 'CrewKite restarted');
       }
     });
+    // What a program of the night changed goes back before anyone reads the copy. A thread with a
+    // process left waits for its next turn, and so does a plan's own copy of a slice.
+    for (const taskId of new Set(
+      [...rows, ...flagged, ...chains, ...plans].map((row) => row.task_id),
+    ))
+      if (!this.thread(taskId).ownershipUnknown)
+        try {
+          this.undone(taskId, ClientSettings.recover(this.scratchDirectory(taskId), this.reach()));
+        } catch {
+          // The next turn tries again and says why it cannot start.
+        }
     for (const row of waiting) this.continueQueue(row.task_id);
   }
 
@@ -4553,19 +5072,21 @@ export class ChatService {
 
   /**
    * One read-only turn that belongs to no thread, for a command that needs a model's answer, such
-   * as a design system drafted from a description. It runs in an empty folder of its own with no
-   * thread tools, no MCP servers, no subagents and no credit spending. No person watches it, so
-   * every ask it raises is denied. The result comes back once its processes are proven gone.
+   * as a design system drafted from a description or a question to Captain, which belongs to no
+   * project either. It runs in an empty folder of its own with no thread tools, no MCP servers, no
+   * subagents and no credit spending. No person watches it, so every ask it raises is denied. The
+   * result comes back once its processes are proven gone. `signal` stops it.
    * Nothing is journaled: the folder holds nothing to protect, and the command that asked keeps
    * the answer in its receipt.
    */
   async oneTurn(input: {
-    projectId: string;
+    projectId: string | null;
     role: ChatTurn['role'];
     selection: ChatModelSelection;
     systemContext: string;
     prompt: string;
     deadlineMs: number;
+    signal?: AbortSignal;
   }): Promise<ChatTurnResult> {
     const { selection } = input;
     const failed = (message: string): ChatTurnResult => ({
@@ -4573,18 +5094,20 @@ export class ChatService {
       stopReason: 'error',
       failure: chatFailure({ stage: 'launch', kind: 'internal', message }),
     });
-    const project = this.deps.store.get<Project>('project', input.projectId);
+    const project =
+      input.projectId === null ? null : this.deps.store.get<Project>('project', input.projectId);
     const adapter = this.deps.adapters.get(selection.family);
-    if (!project) return failed('The project is no longer registered.');
+    if (project === undefined) return failed('The project is no longer registered.');
     if (!adapter) return failed('No adapter is registered for this provider.');
     // A one-off turn runs on the family's own sign-in, never on a connection.
     if (this.deps.signedOut?.(selection.family)) return failed(signedOutLine(selection.family));
     const held = this.heldAway(selection.family);
     if (held) return failed(`${held.message} ${held.next}`);
-    if (this.closed) return stoppedResult;
+    if (this.closed || input.signal?.aborted) return stoppedResult;
     const turnId = this.deps.id('trn');
     const folder = join(this.deps.home, 'chat', 'one-turns', turnId);
     const live: Pick<LiveTurn, 'handle' | 'gone'> = { handle: null, gone: new Set() };
+    const stop = () => this.call(() => live.handle?.stop());
     const run = async (): Promise<ChatTurnResult> => {
       let result: ChatTurnResult;
       try {
@@ -4593,8 +5116,9 @@ export class ChatService {
         live.handle = adapter.startTurn(
           {
             turnId,
-            // No thread owns the turn, so the field names the project. No adapter reads it.
-            taskId: input.projectId,
+            // No thread owns the turn, so the field names the project or the turn itself. No
+            // adapter reads it.
+            taskId: input.projectId ?? turnId,
             role: input.role,
             selection,
             prompt: input.prompt,
@@ -4603,7 +5127,11 @@ export class ChatService {
             session: null,
             resumable: false,
             threadTools: false,
-            scratch: { directory: join(folder, 'scratch'), base: '', projectName: project.name },
+            scratch: {
+              directory: join(folder, 'scratch'),
+              base: '',
+              projectName: project?.name ?? '',
+            },
             work: { directory: join(folder, 'work'), home: this.deps.home },
             permissionPolicy: 'ask',
             permissionGrants: [],
@@ -4627,11 +5155,13 @@ export class ChatService {
             );
           },
         );
+        input.signal?.addEventListener('abort', stop, { once: true });
         result = await live.handle.result;
       } catch (error) {
         const reason = error instanceof Error ? error.message.slice(0, 2000) : 'Unknown error.';
         result = failed(`The turn could not start. ${reason}`);
       }
+      input.signal?.removeEventListener('abort', stop);
       const left = await this.quiesce(live);
       try {
         rmSync(folder, { recursive: true, force: true });
@@ -4671,6 +5201,8 @@ export class ChatService {
       grants: [],
       applied: { policy: 'ask', grants: [] },
       scratch: this.scratchDirectory(turn.taskId),
+      settings: null,
+      commands: { groups: [], over: new AbortController() },
       secrets: [],
       unnamedServers: false,
       steered: false,
@@ -4692,8 +5224,11 @@ export class ChatService {
     let result = await this.outcome(turn, live);
     // The thread stays busy until the provider's processes are gone. Whatever the adapter
     // reported, a process that will not exit makes the turn a failure.
+    live.commands.over.abort();
     const left = await this.quiesce(live);
     if (left.length) result = { ...result, stopReason: 'error', failure: processFailure(left) };
+    const kept = this.settingsAfter(live, left);
+    if (kept) result = { ...result, stopReason: 'error', failure: kept };
     this.finish(turn.id, live, result, left);
   }
 
@@ -4723,7 +5258,7 @@ export class ChatService {
    * Prove every reported process group gone, and only ESRCH proves it. A group still present
    * gets SIGTERM, SIGKILL a second later, and one more second to exit. Returns what is left.
    */
-  private async quiesce(live: Pick<LiveTurn, 'handle' | 'gone'>): Promise<number[]> {
+  private async quiesce(live: Groups): Promise<number[]> {
     const signal = this.deps.signalGroup ?? signalOwned;
     const schedule = this.deps.schedule ?? defaultSchedule;
     for (const name of ['SIGTERM', 'SIGKILL'] as const) {
@@ -4736,9 +5271,9 @@ export class ChatService {
   }
 
   /** Reported groups not yet seen absent. Once a group is seen absent, it stays gone for the turn. */
-  private present(live: Pick<LiveTurn, 'handle' | 'gone'>): number[] {
+  private present(live: Groups): number[] {
     const absent = this.deps.groupAbsent ?? groupAbsent;
-    return owned(live.handle?.groups ?? []).filter((group) => {
+    return reportedGroups(live).filter((group) => {
       if (live.gone.has(group)) return false;
       if (!absent(group)) return true;
       live.gone.add(group);
@@ -4778,6 +5313,7 @@ export class ChatService {
     if (held) return this.keepBack(turn, held);
     if (kept) {
       this.keptBack.set(turn.id, keptLine(kept));
+      if (kept.spent) this.overBudget.set(turn.id, kept.next);
       return {
         ...stoppedResult,
         stopReason: 'limit',
@@ -4789,7 +5325,15 @@ export class ChatService {
         }),
       };
     }
-    const request = this.request(turn);
+    const request = this.request(turn, live);
+    if (writesScratch(turn.role) && this.deps.away?.current()) {
+      const settings = new ClientSettings(
+        request.scratch.directory,
+        this.reach(ownFolders(request.work.directory)),
+      );
+      settings.hold();
+      live.settings = settings;
+    }
     live.policy = request.permissionPolicy;
     live.grants = request.permissionGrants ?? [];
     live.applied = { policy: live.policy, grants: live.grants };
@@ -5102,6 +5646,7 @@ export class ChatService {
     // A budget is a limit on use, so its failure reads as one. The stop reason stays an error, so
     // no limit handoff moves the turn (ADR 0076).
     const budget = unready.reason?.startsWith('budget-');
+    if (budget) this.overBudget.set(turn.id, unready.message);
     return {
       ...stoppedResult,
       stopReason: 'error',
@@ -5157,7 +5702,7 @@ export class ChatService {
    * already gone are left out.
    */
   private saveGroups(turnId: string, live: LiveTurn) {
-    const reported = owned(live.handle?.groups ?? []);
+    const reported = reportedGroups(live);
     if (reported.length === live.reported) return;
     live.reported = reported.length;
     const turn = this.turn(turnId);
@@ -5165,24 +5710,139 @@ export class ChatService {
     this.putTurn(this.task(turn.taskId) as Task, withGroups(turn, this.present(live)));
   }
 
-  private request(turn: ChatTurn): ChatTurnRequest {
+  /**
+   * The end of what a turn could change in the settings of its copy. Null once they are as they
+   * were, or the failure of a turn that left them changed. The next turn there tries again first.
+   */
+  private settingsAfter(live: LiveTurn, left: readonly number[]): ChatFailure | null {
+    if (!live.settings) return null;
+    if (left.length) {
+      live.settings.leave();
+      return null;
+    }
+    try {
+      this.undone(live.taskId, live.settings.release());
+      return null;
+    } catch (error) {
+      live.settings.leave();
+      return chatFailure({
+        stage: 'finish',
+        kind: 'internal',
+        message: 'CrewKite could not put back the client settings in the copy.',
+        providerMessage: error instanceof Error ? error.message.slice(0, 2000) : null,
+      });
+    }
+  }
+
+  /** What a program in the sandbox reaches in a copy without following a link. */
+  private reach(own: readonly string[] = []): Reach {
+    let shows: Reach['shows'] = () => false;
+    try {
+      shows = this.deps.sandbox?.reader(process.env.PATH ?? '') ?? shows;
+    } catch {
+      // A sandbox that cannot tell shows nothing.
+    }
+    return { shows, own };
+  }
+
+  /** Says what a program changed that CrewKite undid, in the thread and to who was away. */
+  private undone(taskId: string, what: Undone) {
+    const line = undoneLine(what);
+    if (!line) return;
+    this.deps.away?.undone(taskId, what);
+    try {
+      this.deps.store.transaction(() =>
+        this.appendEntry(this.task(taskId) as Task, {
+          kind: 'chat-system',
+          author: { kind: 'system', turnId: null },
+          text: fitText(line, 16_384),
+        }),
+      );
+    } catch {
+      // The files are back either way.
+    }
+  }
+
+  /**
+   * How a writing turn runs a command while the person is away, on a family whose client has no
+   * sandbox of its own. The thread is read at each call, so a permission taken away counts at once.
+   * The sites are the ones the time away has now, or those the turn started with once it is over.
+   */
+  private sandboxed(
+    turn: ChatTurn,
+    live: LiveTurn,
+    copy: string,
+    folder: string,
+    sandbox: Sandbox,
+    started: SandboxLimits,
+  ): SandboxedCommand {
+    const { taskId } = turn;
+    const { signal } = live.commands.over;
+    return async (command, keep, caller) => {
+      if (this.closed || signal.aborted || caller?.aborted) return TURN_OVER;
+      if (!coversCommands(launchPolicy(this.thread(taskId), turn.role, grantRoute(turn)))) {
+        this.deps.away?.refused(taskId, 'command', `Run ${command}`);
+        return { ok: false, text: 'The permissions of this thread no longer cover commands.' };
+      }
+      const settings = live.settings;
+      try {
+        const answer = await runSandboxed(command, {
+          sandbox,
+          sites: (this.nightSandbox() ?? started).sites,
+          copy,
+          guarded: settings?.paths() ?? [],
+          folder,
+          // Local can reach its deadline before the controller gets the turn result.
+          signal: caller ? AbortSignal.any([signal, caller]) : signal,
+          keep,
+          onGroup: (group) => {
+            live.commands.groups.push(group);
+            try {
+              this.deps.store.transaction(() => this.saveGroups(turn.id, live));
+            } catch {
+              // The end of the turn still proves it gone. Only a crash before then loses it.
+            }
+          },
+          onRefused: (sites) => {
+            for (const site of sites)
+              this.deps.away?.refused(taskId, 'command', `Reach ${site} from a command`);
+          },
+        });
+        if (signal.aborted) return answer;
+        const what = settings?.undo();
+        const line = what && undoneLine(what);
+        if (!line) return answer;
+        this.undone(taskId, what);
+        return { ok: false, text: `${answer.text}\n${line}` };
+      } catch (error) {
+        const reason = error instanceof Error ? error.message.slice(0, 2000) : 'Unknown error.';
+        return { ok: false, text: `The command could not run. ${reason}` };
+      }
+    };
+  }
+
+  private request(turn: ChatTurn, live: LiveTurn): ChatTurnRequest {
     const task = this.task(turn.taskId);
     const project = task && this.deps.store.get<Project>('project', task.projectId);
     const root = task && this.deps.projectPath(task.projectId);
     if (!task || !project || !root) throw Error('The project is no longer registered.');
     const thread = this.ensureScratch(task, root);
+    this.undone(task.id, ClientSettings.recover(this.scratchDirectory(task.id), this.reach()));
     const message = this.findEntry(task.id, turn.userMessageId);
     if (message?.kind !== 'user-message' || !thread.base)
       throw Error('The message for this turn is missing.');
+    // A solo review reads only a change, and a landing starts a new count of fixes only on one.
     if (
-      turn.role === 'assistant' &&
+      writesScratch(turn.role) &&
       turn.slice === undefined &&
-      thread.flightMode !== 'manual' &&
-      !hasReviewer(thread) &&
-      soloReview(this.deps.store.db)
+      ((turn.role === 'assistant' &&
+        thread.flightMode !== 'manual' &&
+        !hasReviewer(thread) &&
+        soloReview(this.deps.store.db)) ||
+        this.deps.landingSites?.(task.projectId))
     ) {
       const before = this.readCopy(task.id, root, thread.base).stamp;
-      if (before) this.soloBefore.set(turn.id, before.tree);
+      if (before) this.treeBefore.set(turn.id, before.tree);
     }
     // A plan slice works in its own copy and starts cold: no session, no packet.
     const lane = turn.slice !== undefined;
@@ -5190,6 +5850,7 @@ export class ChatService {
     const retryCount = isolated && message.text.startsWith('Return only the missing');
     const copy = this.plans.laneScratch(task, turn);
     const directory = copy ?? this.scratchDirectory(task.id);
+    if (copy) this.undone(task.id, ClientSettings.recover(copy, this.reach()));
     const localSliceScope = copy ? this.plans.laneScope(turn, copy) : undefined;
     const fixing = briefRole(message, turn) === 'fixer';
     const chain = fixing && thread.crewChain?.step === 'fix' ? thread.crewChain : null;
@@ -5319,6 +5980,28 @@ export class ChatService {
         .run(canonicalJson(value), value.id);
     }
     let turnNotes = session ? turnNotesBlock(notes, session.notesDigest) : '';
+    const work = join(this.deps.home, 'chat', task.id, 'turns', turn.id);
+    const route = grantRoute(turn);
+    const away = writer ? this.deps.away?.current() : null;
+    // The thread lets commands run. The client holds them in its own sandbox, or CrewKite in its.
+    const covers = !!away && coversCommands(launchPolicy(thread, turn.role, route));
+    const confined = covers && family === 'openai';
+    const sandboxed =
+      covers &&
+      away.sandbox &&
+      this.deps.sandbox &&
+      (family === 'local' || ((family === 'anthropic' || family === 'google') && threadTools))
+        ? this.sandboxed(turn, live, directory, work, this.deps.sandbox, away.sandbox)
+        : null;
+    const commands: AwayCommands = confined
+      ? 'client'
+      : sandboxed && away?.sandbox
+        ? { tool: family === 'local' ? 'run' : RUN_COMMAND, sites: away.sandbox.sites }
+        : null;
+    const awayNote = away ? awayContext(commands) : '';
+    // Every client but OpenAI's resumes without the system context, so the note goes in front.
+    if (awayNote && session && family !== 'openai' && RESUMING.has(family))
+      turnNotes = [awayNote, turnNotes].filter(Boolean).join('\n\n');
     // Every client but OpenAI's resumes without the system context, so the rules and the design
     // brief go in front of the message. Such a client can compact a long session and drop its first
     // message, and the controller does not track when that happens.
@@ -5368,26 +6051,20 @@ export class ChatService {
     const files = side
       ? []
       : (caught?.files ?? this.turnFiles(task.id, message, carries, session ? family : null));
-    const work = join(this.deps.home, 'chat', task.id, 'turns', turn.id);
     mkdirSync(work, { recursive: true, mode: 0o700 });
     if (turn.handoffFrom) this.takeHandoff(task);
-    const route = grantRoute(turn);
     const { policy: permissionPolicy, grants: permissionGrants } = this.policyNow(
       thread,
       turn.role,
       route,
     );
-    const away = writesScratch(turn.role) && !!this.deps.away?.current();
-    // The thread lets commands run, and this client can hold them in its own sandbox.
-    const confined =
-      away && family === 'openai' && coversCommands(launchPolicy(thread, turn.role, route));
     const framing = isolated
       ? retryCount
         ? 'Read only. Return only the Findings: N line requested in the message.'
         : this.reviewBrief(turn, project.name, directory, root, thread)
       : this.context(turn, project.name, directory, root, thread, history, notes, section ?? '');
     // Only a turn that writes can ask for something the person would have to allow.
-    const systemContext = away ? `${framing}\n\n${awayContext(confined)}` : framing;
+    const systemContext = awayNote ? `${framing}\n\n${awayNote}` : framing;
     const localPlan =
       planning && family === 'local' && !this.plans.isReportTurn(turn)
         ? {
@@ -5505,7 +6182,12 @@ export class ChatService {
         : {}),
       ...(confined ? { confined } : {}),
       ...(googleApi ? {} : this.nightRules(family)),
-      ...(away ? { away } : {}),
+      ...(away ? { away: true, asksEdits: true } : {}),
+      ...(sandboxed ? { sandboxed } : {}),
+      // OpenAI's sandbox guards the repository itself, and its commands may make one elsewhere.
+      ...(this.deps.away?.current() && family !== 'openai'
+        ? { noRepository: join(work, 'no-repository') }
+        : {}),
       // Decided with the thread tools above: the person's servers a turn starts follow this turn's
       // family and this policy, and never exceed it.
       mcp: googleApi
@@ -5914,6 +6596,7 @@ export class ChatService {
     } catch {
       // The row stays open. Startup recovery fails it with a visible reason.
       this.keptBack.delete(turnId);
+      this.overBudget.delete(turnId);
       this.stopKept.delete(turnId);
       return;
     }
@@ -5932,8 +6615,11 @@ export class ChatService {
         ? this.continueOnLimit(turnId)
         : false;
     const stepped = turn && !this.closed ? this.advanceCrew(turnId) : false;
-    this.soloBefore.delete(turnId);
+    this.treeBefore.delete(turnId);
     if (turn && !this.closed) this.plans.settled(turnId);
+    const spent = this.overBudget.get(turnId);
+    this.overBudget.delete(turnId);
+    if (turn && !this.closed && spent && !moved) this.budgetSpent(turn.taskId, spent);
     if (turn && !this.closed) this.endNotice(turnId, moved, stepped, before);
     if (turn && !this.closed) this.orchestratorEnded(turnId, moved, before);
     // A family freed here may let a waiting plan slice start in any thread.
@@ -6474,7 +7160,7 @@ export class ChatService {
             return hasReviewer(thread)
               ? this.stopCrew(task, thread, fresh, 'you sent a new message')
               : this.notice('finished', task.id, '');
-          const before = this.soloBefore.get(turn.id);
+          const before = this.treeBefore.get(turn.id);
           const changed = before && turn.copy && before !== turn.copy.tree;
           const next: ChatCrewChain =
             changed && !hasReviewer(thread) && soloReview(this.deps.store.db)
@@ -6914,6 +7600,15 @@ export class ChatService {
   private startShots(task: Task, thread: ChatThread, chain: ChatCrewChain, effects: Effects) {
     const preview = this.preview(task);
     if (!preview) return false;
+    // The screenshots open the preview from outside, and the sandbox lets nothing in.
+    if (this.nightSandbox() || chain.landing) {
+      this.appendEntry(task, {
+        kind: 'chat-system',
+        author: { kind: 'system', turnId: null },
+        text: `The design screenshots did not run. The preview needs a browser outside the sandbox, and ${chain.landing ? 'a landing runs nothing there' : 'nobody is here to allow that'}.`,
+      });
+      return false;
+    }
     // The question shows with the thread's checks, so a thread that never read them reads them now.
     const held = this.putThread(task, {
       ...thread,
@@ -7928,7 +8623,9 @@ export class ChatService {
     const challenge =
       count === undefined ? '' : `. Challenge: ${count} ${count === 1 ? 'finding' : 'findings'}`;
     const evidence = checkEvidence(thread, this.turn(chain.builderTurnId));
-    const text = `${who} finished: ${rounds}, ${fixes}${challenge}${evidence}`;
+    const text = chain.landing
+      ? `The landing's ${chain.landing === 'fix' ? 'fix and review' : 'review'} finished${evidence}`
+      : `${who} finished: ${rounds}, ${fixes}${challenge}${evidence}`;
     this.appendEntry(task, { kind: 'chat-system', author: { kind: 'system', turnId: null }, text });
     // The chain went on past checks its last gate still found failing, so the work did not pass.
     const failing = this.gateFails.delete(chain.builderTurnId);
@@ -8072,7 +8769,10 @@ export class ChatService {
         author: { kind: 'system', turnId: null },
         text: `${refused.message} ${refused.next}`,
       });
-      return admitted(refused);
+      const result = admitted(refused);
+      if (budgetStop(result) && (id || input.by === 'crewkite'))
+        this.budgetSpent(task.id, refused.message);
+      return result;
     }
     // A line about this turn, such as a slice start, goes ahead of its message so the thread
     // shows it before the turn's output.
@@ -8379,6 +9079,7 @@ export class ChatService {
         author: { kind: 'system', turnId: null },
         text: `${unready.message} ${unready.next}`,
       });
+      if (budgetStop(admitted(unready))) this.budgetSpent(task.id, unready.message);
       return unready;
     }
     // The person turned credit spending off and the included allowance is used up. The turn
@@ -8789,7 +9490,9 @@ export class ChatService {
    * the rule cannot use is read once more, through the refresh a start at reset makes, and judged
    * again.
    */
-  private async overSchedule(turn: ChatTurn): Promise<{ message: string; next: string } | null> {
+  private async overSchedule(
+    turn: ChatTurn,
+  ): Promise<{ message: string; next: string; spent?: boolean } | null> {
     const step = this.scheduleStep(turn);
     if (!step) return this.overStop(turn);
     const { taskId, selection } = turn;
@@ -8799,7 +9502,9 @@ export class ChatService {
       verdict = this.scheduleVerdict(taskId, selection.family, selection.model);
     }
     // The loop's limit is checked first, so its line wins when both would hold the step back.
-    return verdict ? turnRefusal(step, verdict) : this.overStop(turn, step);
+    return verdict
+      ? { ...turnRefusal(step, verdict), spent: verdict.kind === 'over' }
+      : this.overStop(turn, step);
   }
 
   /**
@@ -9309,7 +10014,17 @@ export class ChatService {
   private requestStop(live: LiveTurn, stop: Stop) {
     live.stopRequested = true;
     live.stop ??= stop;
+    live.commands.over.abort();
     live.halted.resolve();
+  }
+
+  /** Says that a budget ended work here. What hears it never undoes the work that ended. */
+  private budgetSpent(taskId: string, line: string) {
+    try {
+      this.deps.budgetSpent?.({ taskId, line });
+    } catch (error) {
+      process.stderr.write(`A spent budget did not stop its project: ${String(error)}\n`);
+    }
   }
 
   /** Provider calls run after commit. A throwing adapter must not undo a committed command. */
@@ -10077,7 +10792,7 @@ export class ChatService {
       if (!turn) return;
       const stamps =
         !this.closed &&
-        (!!turn.assistantMessageId || this.soloBefore.has(turnId)) &&
+        (!!turn.assistantMessageId || this.treeBefore.has(turnId)) &&
         (turn.slice === undefined || this.resolving(turn));
       if (!seen && !stamps) return;
       const task = this.task(turn.taskId);
@@ -10098,7 +10813,12 @@ export class ChatService {
         stamp = { base, tree: treeDigest(candidates) };
       }
       if (stamps && stamp) {
-        const value = ChatTurnSchema.parse({ ...turn, copy: stamp });
+        const before = this.treeBefore.get(turnId);
+        const value = ChatTurnSchema.parse({
+          ...turn,
+          copy: stamp,
+          ...(before && { changed: before !== stamp.tree }),
+        });
         this.deps.store.db
           .prepare('UPDATE chat_turns SET body=? WHERE id=?')
           .run(canonicalJson(value), value.id);
@@ -11088,6 +11808,11 @@ function launchPolicy(
     ? { policy: thread.permissionPolicy, grants: routeGrants(thread, route) }
     : { policy: 'ask', grants: [] };
 }
+
+type Groups = Pick<LiveTurn, 'handle' | 'gone'> & Partial<Pick<LiveTurn, 'commands'>>;
+/** Every process group that runs for a turn: the client's, and those of commands CrewKite runs. */
+const reportedGroups = ({ handle, commands }: Groups) =>
+  owned([...(handle?.groups ?? []), ...(commands?.groups ?? [])]);
 
 const coversCommands = ({ policy, grants }: PolicyLimit) =>
   policy === 'allow-all' || grants.includes('command');

@@ -20,6 +20,7 @@ import {
   type CommandResult,
   CommandSchema,
   type ConversationEntry,
+  DEFAULT_LANDING_POLICY,
   type Event,
   MAX_FRAME_BYTES,
   type Snapshot,
@@ -418,6 +419,11 @@ test('CLI actions preserve controller bindings and validate exported bytes', asy
     { recipe: 'AuthenticateGoogleAcp', expected: 330000 },
     { recipe: 'DiscoverGoogleAcp', expected: 45000 },
     { recipe: 'StopGoogleAcpSetup', expected: 30000 },
+    { recipe: 'SetAway', expected: 30000 },
+    { recipe: 'SetLandingPolicy', expected: 30000 },
+    { recipe: 'ResumeLanding', expected: 30000 },
+    { recipe: 'UndoLanding', expected: 125000 },
+    { recipe: 'ReadLandingRecord', expected: 125000 },
     { recipe: 'AuthenticateGoogleAcp', timeoutMs: 10000, expected: 10000 },
     { recipe: 'AuthenticateGoogleAcp', timeoutMs: 140000, expected: 140000 },
     { recipe: 'usage', timeoutMs: 10000, expected: 10000 },
@@ -487,62 +493,88 @@ test('CLI actions preserve controller bindings and validate exported bytes', asy
                   expectedRevision: 0,
                   payload: { family: 'google' },
                 }
-              : row.recipe === 'StartRun'
-                ? {
+              : row.recipe === 'SetAway' ||
+                  row.recipe === 'SetLandingPolicy' ||
+                  row.recipe === 'ResumeLanding' ||
+                  row.recipe === 'UndoLanding' ||
+                  row.recipe === 'ReadLandingRecord'
+                ? CommandSchema.parse({
                     protocol: 1,
                     key: `cmd_${suffix}`,
                     actor,
-                    command: 'StartRun',
-                    expectedRevision: task.revision,
-                    payload: { taskId: task.id, runId: run.id },
-                  }
-                : row.recipe === 'InitializeGoogleAcp' ||
-                    row.recipe === 'AuthenticateGoogleAcp' ||
-                    row.recipe === 'DiscoverGoogleAcp' ||
-                    row.recipe === 'StopGoogleAcpSetup'
-                  ? CommandSchema.parse({
+                    command: row.recipe,
+                    ...(row.recipe === 'ReadLandingRecord' ? {} : { expectedRevision: 0 }),
+                    payload:
+                      row.recipe === 'SetAway'
+                        ? { until: null }
+                        : row.recipe === 'ResumeLanding'
+                          ? { projectId: null }
+                          : row.recipe === 'ReadLandingRecord'
+                            ? { projectId: task.projectId }
+                            : row.recipe === 'SetLandingPolicy'
+                              ? { projectId: task.projectId, policy: DEFAULT_LANDING_POLICY }
+                              : { landingId: `lnd_${suffix}`, confirm: 'explicit' },
+                  })
+                : row.recipe === 'StartRun'
+                  ? {
                       protocol: 1,
                       key: `cmd_${suffix}`,
                       actor,
-                      command: row.recipe,
-                      expectedRevision: 0,
-                      payload: {
-                        profileId: 'google-acp-v1',
-                        ...(row.recipe === 'StopGoogleAcpSetup'
-                          ? { operationId: `cmd_${suffix}` }
-                          : { consent: 'explicit' }),
-                        ...(['AuthenticateGoogleAcp', 'DiscoverGoogleAcp'].includes(row.recipe)
-                          ? { proofId: artifact.id }
-                          : {}),
-                        ...(row.recipe === 'AuthenticateGoogleAcp'
-                          ? { method: 'oauth-personal' }
-                          : {}),
-                      },
-                    })
-                  : {
-                      protocol: 1,
-                      key: `cmd_${suffix}`,
-                      actor,
-                      command: 'PrepareCandidateEvaluation',
+                      command: 'StartRun',
                       expectedRevision: task.revision,
-                      payload: {
-                        taskId: task.id,
-                        candidateId: candidate.id,
-                        ...(row.recipe === 'project-node-tests-v1'
-                          ? { checkRecipeId: row.recipe, testFiles: projectTestFiles }
-                          : { checkRecipeId: row.recipe }),
-                        reviewer: { profileId: profile.id, methodId: 'keep-it-simple', cycles: 1 },
-                        creditPolicy: 'ordinary',
-                        consent: 'explicit',
-                        grants: grants.map((grant) => ({
-                          ...grant,
-                          target:
-                            grant.action === 'run-check' && row.recipe === 'crewkite-verify-v1'
-                              ? 'crewkite verify'
-                              : grant.target,
-                        })),
-                      },
-                    };
+                      payload: { taskId: task.id, runId: run.id },
+                    }
+                  : row.recipe === 'InitializeGoogleAcp' ||
+                      row.recipe === 'AuthenticateGoogleAcp' ||
+                      row.recipe === 'DiscoverGoogleAcp' ||
+                      row.recipe === 'StopGoogleAcpSetup'
+                    ? CommandSchema.parse({
+                        protocol: 1,
+                        key: `cmd_${suffix}`,
+                        actor,
+                        command: row.recipe,
+                        expectedRevision: 0,
+                        payload: {
+                          profileId: 'google-acp-v1',
+                          ...(row.recipe === 'StopGoogleAcpSetup'
+                            ? { operationId: `cmd_${suffix}` }
+                            : { consent: 'explicit' }),
+                          ...(['AuthenticateGoogleAcp', 'DiscoverGoogleAcp'].includes(row.recipe)
+                            ? { proofId: artifact.id }
+                            : {}),
+                          ...(row.recipe === 'AuthenticateGoogleAcp'
+                            ? { method: 'oauth-personal' }
+                            : {}),
+                        },
+                      })
+                    : {
+                        protocol: 1,
+                        key: `cmd_${suffix}`,
+                        actor,
+                        command: 'PrepareCandidateEvaluation',
+                        expectedRevision: task.revision,
+                        payload: {
+                          taskId: task.id,
+                          candidateId: candidate.id,
+                          ...(row.recipe === 'project-node-tests-v1'
+                            ? { checkRecipeId: row.recipe, testFiles: projectTestFiles }
+                            : { checkRecipeId: row.recipe }),
+                          reviewer: {
+                            profileId: profile.id,
+                            methodId: 'keep-it-simple',
+                            cycles: 1,
+                          },
+                          creditPolicy: 'ordinary',
+                          consent: 'explicit',
+                          grants: grants.map((grant) => ({
+                            ...grant,
+                            target:
+                              grant.action === 'run-check' && row.recipe === 'crewkite-verify-v1'
+                                ? 'crewkite verify'
+                                : grant.target,
+                          })),
+                        },
+                      };
       let settled = false;
       const response = client.command(command).then((value) => {
         settled = true;
