@@ -13,10 +13,13 @@ export type GrokNightStep = {
   input: Record<string, unknown>;
   /** The client takes the step and asks nobody, as one that lost the rules would. */
   unasked?: true;
+  /** One notification carries both the start and the result. No tool runs. */
+  single?: 'completed' | 'failed';
 };
 export type GrokNight = {
   /** The steps of each prompt in turn. A prompt past the last one has none. */
   prompts: GrokNightStep[][];
+  failFollowUp?: true;
   /** The client starts from the person's home and never opens the one it was given. */
   otherHome?: true;
   signedOut?: true;
@@ -57,10 +60,21 @@ export function runGrokNightPeer(night: GrokNight) {
     usage: { inputTokens: input, outputTokens: 10, totalTokens: input + 10, cachedReadTokens: 0 },
   });
 
-  const take = async ({ tool, input, unasked }: GrokNightStep): Promise<boolean> => {
+  const take = async ({ tool, input, unasked, single }: GrokNightStep): Promise<boolean> => {
     const { kind, variant, rule } = TOOLS[tool] ?? { kind: 'other', variant: tool, rule: tool };
     const toolCallId = `call_${++calls}`;
     const rawInput = { variant, ...input };
+    if (single) {
+      update({
+        sessionUpdate: 'tool_call',
+        toolCallId,
+        title: tool,
+        kind,
+        status: single,
+        content: [{ type: 'diff', path: 'a.txt', oldText: 'a', newText: 'b' }],
+      });
+      return true;
+    }
     update({ sessionUpdate: 'tool_call', toolCallId, title: tool });
     update({ sessionUpdate: 'tool_call_update', toolCallId, title: `${variant} step`, kind });
     const end = (status: 'completed' | 'failed', text: string) =>
@@ -107,6 +121,8 @@ export function runGrokNightPeer(night: GrokNight) {
   };
 
   const prompt = async (id: unknown) => {
+    if (night.failFollowUp && prompts === 1)
+      return out({ id, error: { code: -32603, message: 'Follow-up unavailable' } });
     const steps = night.prompts[prompts++] ?? [];
     for (const step of steps)
       if (!(await take(step)))

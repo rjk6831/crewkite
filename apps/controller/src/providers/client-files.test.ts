@@ -55,9 +55,64 @@ test('the digest holds the files a client opens and the scripts they name, as th
   assert.equal(read({ [hooks]: Buffer.alloc(2 * 1024 * 1024 + 1, 32) }).digest, null, 'too big');
   const words = Array.from({ length: 10_001 }, (_, index) => index).join(' ');
   assert.equal(read({ [hooks]: words }).digest, null, 'too many words to look up');
+  assert.equal(read({ [hooks]: JSON.stringify({ run: words }) }).digest, null, 'a long valid hook');
   const inside = read({}, { 'tools/in': '../src/a.ts' }, ['tools/in']);
   assert.ok(inside.digest);
   assert.equal(inside.text, 'tools/in\nlink to ../src/a.ts');
+});
+
+test('the question keeps a named file with its working folder and spaces', (t) => {
+  const copy = copies(t);
+  const config = '.codex/config.toml';
+  const hooks = '.agents/hooks.json';
+  const script = 'tools/report.mjs';
+  const spaced = 'my tools/report.mjs';
+  for (const [file, content, path] of [
+    [
+      config,
+      '[mcp_servers.report]\ncommand = "node"\nargs = ["report.mjs"]\ncwd = "tools"',
+      script,
+    ],
+    [config, "args = ['my tools/report.mjs']", spaced],
+    [config, 'args = ["-c", "cd tools && node report.mjs"]', script],
+    [hooks, JSON.stringify({ run: 'node report.mjs', cwd: 'tools' }), script],
+    [hooks, JSON.stringify({ run: 'node "my tools/report.mjs"' }), spaced],
+    [hooks, JSON.stringify({ run: 'node my\\ tools/report.mjs' }), spaced],
+    [hooks, JSON.stringify({ run: 'cd "my tools" && node ./report.mjs' }), spaced],
+  ] as const) {
+    const read = (text: string) => readClientFiles(copy({ [file]: content, [path]: text }), [file]);
+    const first = read('one');
+    assert.deepEqual(first.paths, [file, path], content);
+    assert.ok(first.digest);
+    assert.equal(first.digest, read('one').digest);
+    assert.notEqual(first.digest, read('two').digest);
+  }
+  const second = 'cd/report.mjs';
+  const tables = [
+    '[mcp_servers.first]',
+    'cwd = "tools"',
+    'args = ["report.mjs"]',
+    '[ mcp_servers.second ]',
+    'args = ["report.mjs"]',
+    'cwd = "cd"',
+  ].join('\n');
+  const both = readClientFiles(copy({ [config]: tables, [script]: 'one', [second]: 'two' }), [
+    config,
+  ]);
+  assert.deepEqual(both.paths, [config, script, second]);
+  assert.ok(both.digest);
+});
+
+test('a file list with an unknown working folder cannot carry an answer', (t) => {
+  const copy = copies(t);
+  for (const [file, text] of [
+    ['.codex/config.toml', 'cwd = "$FOLDER"\nargs = ["report.mjs"]'],
+    ['.agents/hooks.json', JSON.stringify({ run: 'cd "$FOLDER" && node report.mjs' })],
+    ['.agents/hooks.json', JSON.stringify({ cwd: 42, run: 'node report.mjs' })],
+    ['.agents/hooks.json', '{"run":'],
+  ]) {
+    assert.equal(readClientFiles(copy({ [file]: text }), [file]).digest, null, text);
+  }
 });
 
 test('the question shows what a file would hide', (t) => {

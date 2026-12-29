@@ -474,22 +474,22 @@ export function xaiChatAdapter(deps: {
                         trail,
                       });
                     }
-                  }
-                  const callId = String(update.toolCallId ?? 'tool');
-                  if (sessionUpdate === 'tool_call' && !update.kind) unnamed.set(callId, update);
-                  else if (sessionUpdate === 'tool_call' || unnamed.has(callId)) {
-                    const first = unnamed.get(callId);
-                    unnamed.delete(callId);
-                    send({
-                      type: 'tool.started',
-                      turnId: request.turnId,
-                      callId,
-                      kind: kindOf(update.kind),
-                      // A shell command can be the title, and it can run to many lines.
-                      title: String(update.title || first?.title || 'Tool').slice(0, TITLE_LIMIT),
-                    });
-                  }
-                  if (sessionUpdate === 'tool_call_update') {
+                    const callId = String(update.toolCallId ?? 'tool');
+                    const terminal = update.status === 'completed' || update.status === 'failed';
+                    if (sessionUpdate === 'tool_call' && !update.kind && !terminal)
+                      unnamed.set(callId, update);
+                    else if (sessionUpdate === 'tool_call' || unnamed.has(callId)) {
+                      const first = unnamed.get(callId);
+                      unnamed.delete(callId);
+                      send({
+                        type: 'tool.started',
+                        turnId: request.turnId,
+                        callId,
+                        kind: kindOf(update.kind),
+                        // A shell command can be the title, and it can run to many lines.
+                        title: String(update.title || first?.title || 'Tool').slice(0, TITLE_LIMIT),
+                      });
+                    }
                     const diff = z
                       .object({
                         content: z
@@ -512,8 +512,8 @@ export function xaiChatAdapter(deps: {
                         deletions: (diff.oldText ?? '').split('\n').length,
                         patch: null,
                       });
-                    // An update names only what changed, so one with no status ends nothing.
-                    if (update.status !== 'completed' && update.status !== 'failed') return;
+                    // The first notice can carry the result. A notice with no status ends nothing.
+                    if (!terminal) return;
                     const failed = update.status === 'failed';
                     if (atNight && !failed && !allowed.has(callId)) {
                       deps.onBroke?.();
@@ -821,18 +821,22 @@ export function xaiChatAdapter(deps: {
                   refused &&
                   !stopping &&
                   prompted.stopReason === 'cancelled';
-                for (let more = 0; more < GO_ON_LIMIT && cutShort(); more++) {
-                  closeText();
-                  reply = await prompt(GO_ON);
-                  prompted = promptReply.parse(reply);
-                  counts = addCounts(counts, promptCounts(reply));
+                try {
+                  for (let more = 0; more < GO_ON_LIMIT && cutShort(); more++) {
+                    closeText();
+                    reply = await prompt(GO_ON);
+                    prompted = promptReply.parse(reply);
+                    counts = addCounts(counts, promptCounts(reply));
+                  }
+                } finally {
+                  // A failed follow-up still leaves the earlier replies on the bill.
+                  deps.usage?.metered({
+                    at: new Date(request.now?.() ?? Date.now()).toISOString(),
+                    tokens: counts.total,
+                    ms: Math.max(0, (request.now?.() ?? Date.now()) - startedAt),
+                    costTicks: counts.costTicks,
+                  });
                 }
-                deps.usage?.metered({
-                  at: new Date(request.now?.() ?? Date.now()).toISOString(),
-                  tokens: counts.total,
-                  ms: Math.max(0, (request.now?.() ?? Date.now()) - startedAt),
-                  costTicks: counts.costTicks,
-                });
                 const wait = planWait(
                   Math.min(chatAcpLimits.maxTimeoutMs, Math.max(2000, request.deadlineMs)),
                   performance.now() - launchedAt,
