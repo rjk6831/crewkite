@@ -69,6 +69,98 @@ function insideOf(root: string, place: string): string | null {
   }
 }
 
+// The settings can name a file as one argument, or as a word in a command. Keep both readings.
+// No shell runs here. Only literal folders and the variable for the project root are useful.
+const projectPath = (name: string) => name.replace(/^\$\w*\//, '');
+const unknownFolder = (path: string) =>
+  path.length > 1024 || /[$`*?]/.test(path.replace(/^\$PROJECT\//, ''));
+
+function* commandPaths(value: string, cwd: string): Generator<string | null> {
+  const at = (folder: string, name: string) =>
+    name !== projectPath(name) ? projectPath(name) : join(folder, name);
+  if (value && value.length <= 1024) yield at(cwd, value);
+  let folder = cwd;
+  let changing = false;
+  for (const match of value.matchAll(/"([^"]*)"|'([^']*)'|(?:\\ |[^\s"';|&])+/g)) {
+    const word = match[1] ?? match[2] ?? match[0].replaceAll('\\ ', ' ');
+    if (changing) {
+      if (!word || word === '-' || unknownFolder(word)) {
+        yield null;
+        return;
+      }
+      folder = at(folder, word);
+      if (folder.length > 1024) {
+        yield null;
+        return;
+      }
+      changing = false;
+    } else if (word === 'cd' && value !== word) changing = true;
+    else if (word && word.length <= 1024) yield at(folder, word);
+  }
+  if (changing) yield null;
+}
+
+function* jsonPaths(value: unknown, cwd = '', depth = 0): Generator<string | null> {
+  if (depth > 64) yield null;
+  else if (typeof value === 'string') yield* commandPaths(value, cwd);
+  else if (value && typeof value === 'object') {
+    if ('cwd' in value) {
+      if (typeof value.cwd !== 'string' || unknownFolder(value.cwd)) {
+        yield null;
+        return;
+      }
+      cwd = projectPath(value.cwd);
+    }
+    for (const [key, item] of Object.entries(value))
+      if (key !== 'cwd') yield* jsonPaths(item, cwd, depth + 1);
+  }
+}
+
+function* settingPaths(path: string, content: string): Generator<string | null> {
+  if (/\.json$/i.test(path)) {
+    let value: unknown;
+    try {
+      value = JSON.parse(content);
+    } catch {
+      // A partial list from a broken hook or server file cannot carry an answer.
+      if (/(^|\/)(hooks|mcp_config|plugins)\.json$/i.test(path)) yield null;
+      return;
+    }
+    yield* jsonPaths(value);
+  } else if (/\.toml$/i.test(path)) {
+    // A server's working folder can come after its arguments. Keep it local to that table.
+    for (const table of content.split(/^[ \t]*\[+[ \t]*["'\w-][^\n]*\][ \t]*(?:#[^\n]*)?$/m)) {
+      const values = new Set<string>();
+      let cwd = '';
+      for (const part of table.matchAll(
+        /#[^\n]*|(?:(\bcwd\b|"cwd"|'cwd')\s*=\s*)?("(?:\\.|[^"\\\n])*"|'[^'\n]*')/g,
+      )) {
+        if (!part[2]) continue;
+        const word = part[2];
+        let name: string;
+        try {
+          name = word.startsWith("'") ? word.slice(1, -1) : JSON.parse(word);
+        } catch {
+          yield null;
+          return;
+        }
+        if (part[1]) {
+          if (unknownFolder(name)) {
+            yield null;
+            return;
+          }
+          cwd = projectPath(name);
+        } else values.add(name);
+        if (values.size > MOST_WORDS) {
+          yield null;
+          return;
+        }
+      }
+      for (const value of values) yield* commandPaths(value, cwd);
+    }
+  }
+}
+
 /**
  * Reads the files a client opens by itself, and with them the files of the copy that they name, such
  * as a hook's script. One step only: what a script calls in turn is the project's own code.
@@ -100,10 +192,17 @@ export function readClientFiles(scratch: string, opened: Iterable<string>): Clie
     return content.toString('utf8');
   };
   const texts = [...opened].map((path) => [path, add(path)] as const);
-  for (const [path, content] of texts)
-    for (const token of new Set(content?.split(/[\s"'`=,;:()[\]{}<>|&\\]+/))) {
-      // A script is often named from a variable that holds the project's folder.
-      const name = token.replace(/^\$\w*\//, '');
+  for (const [path, content] of texts) {
+    if (!content) continue;
+    const names = new Set(content.split(/[\s"'`=,;:()[\]{}<>|&\\]+/).map(projectPath));
+    for (const extra of settingPaths(path, content)) {
+      if (extra === null || names.size > MOST_WORDS + 1) {
+        whole = false;
+        break;
+      }
+      names.add(extra);
+    }
+    for (const name of names) {
       if (!name || name.length > 1024) continue;
       if (++words > MOST_WORDS) {
         whole = false;
@@ -120,6 +219,7 @@ export function readClientFiles(scratch: string, opened: Iterable<string>): Clie
           for (const file of present(root, inside, NOTHING).keys()) add(file);
       }
     }
+  }
   const paths = [...read.keys()];
   if (Buffer.byteLength(paths.map(plain).join('\n')) > MOST_NAMES) whole = false;
   const hash = createHash('sha256');

@@ -174,6 +174,10 @@ The CLI talks to the same controller as the desktop, so a thread started in one 
 
 On Linux the package puts `crewkite` on your PATH. On macOS it is at `/Applications/CrewKite.app/Contents/Resources/bin/crewkite`. The [CLI guide](apps/cli/README.md) lists every command and key.
 
+## The 1.1.5 candidate
+
+The [changelog](CHANGELOG.md) covers the changes to project settings and Grok turns. The [upgrade from 1.1.4](docs/preview.md#upgrade-from-114) keeps the same database and CLI formats.
+
 ## Changes in 1.1.4
 
 If a feature check fails, the plan card keeps the failure. If the check ran but CrewKite could not verify the final files, the card says unverified. [Retry the slice in its thread](docs/preview.md#run-a-feature-loop). When the checks pass, review the candidate. Resume the loop when you are ready.

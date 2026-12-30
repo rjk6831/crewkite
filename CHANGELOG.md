@@ -2,6 +2,13 @@
 
 This file lists what changed in each release, newest first. A release is tagged `v` followed by its version. See [releases](docs/releases.md).
 
+## 1.1.5 (candidate)
+
+- The project settings question follows a named script from the folder where the client will start it. A name can include spaces. If CrewKite cannot identify the folder, the saved answer cannot cover that file. Check what the script calls too. [Provider settings](docs/providers.md) lists the limits.
+- A Grok turn records its last tool result even when the first notice says the step finished. If a follow-up fails, the usage card keeps the tokens already reported for the earlier reply.
+
+The database stays at schema 40 and CLI JSON stays at version 28. [Upgrade from 1.1.4](docs/preview.md#upgrade-from-114) explains when an earlier answer can still apply.
+
 ## 1.1.4
 
 I folded the changes from the unreleased 1.1.3 candidate into 1.1.4. You can upgrade directly from 1.1.2.

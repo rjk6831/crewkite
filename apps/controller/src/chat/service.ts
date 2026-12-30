@@ -4814,7 +4814,7 @@ export class ChatService {
           message: `Google did not start. Its client runs ${files.paths[0]} by itself, and ${
             files.digest
               ? 'you have not allowed that file as it is now.'
-              : 'CrewKite cannot show you all it would run. It is too large, or a link leads out of the copy.'
+              : 'CrewKite cannot show you all it would run. Check the settings, working folders, file sizes and links in the copy.'
           }`,
           nextAction: files.digest
             ? 'Send again to see the question. If a model left the file here, discard it in Changes.'

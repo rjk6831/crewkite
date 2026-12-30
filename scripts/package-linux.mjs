@@ -322,7 +322,8 @@ export function buildLinuxPackages(
   );
   chmodSync(control, 0o755);
   const debPath = join(output, `crewkite_${target.deb}.deb`);
-  execute('dpkg-deb', ['--root-owner-group', '--build', root, debPath], options);
+  // The x64 build timed out in dpkg-deb. Level 9 trades a larger download for less CPU time.
+  execute('dpkg-deb', ['-Zzstd', '-z9', '--root-owner-group', '--build', root, debPath], options);
   const rpmRoot = join(work, 'rpm');
   for (const directory of ['BUILD', 'BUILDROOT', 'RPMS', 'SOURCES', 'SPECS', 'SRPMS'])
     mkdirSync(join(rpmRoot, directory), { recursive: true });

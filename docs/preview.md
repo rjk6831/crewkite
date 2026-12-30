@@ -36,6 +36,12 @@ AppImages are optional and ship only as a pair. If the release includes them, ch
 
 Installed data lives outside the application under the [platform state root](distribution.md#installed-distribution-in-progress). A first install starts with fresh state. Keep an existing directory preview intact. Its state import and rollback qualification wait for a later release.
 
+## Upgrade from 1.1.4
+
+Quit CrewKite and its controller and back up the [platform state root](distribution.md#installed-distribution-in-progress). Open the 1.1.5 candidate on the same home. Both versions use schema 40 and CLI JSON version 28. No database migration runs between them.
+
+Review the list of files before you answer a new question about project settings. A saved answer can still apply when the same files and contents match on that provider and sign-in. A script can call other code that the list does not cover.
+
 ## Upgrade from a local build of the 1.1.3 candidate
 
 Quit CrewKite and its controller, install 1.1.4 and open the same home. The final candidate and 1.1.4 use schema 40 and CLI JSON version 28. No migration runs between them. An older card can say No result recorded if the candidate saved no result for a check. A finished slice has no Run button.
