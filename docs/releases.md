@@ -4,6 +4,30 @@ This page keeps the ledger for each release: the checks it passed, its checksums
 
 `node scripts/release-evidence.mjs --out <file>` writes a JSON manifest for the checked-out build: the commit and whether its tree was clean, package versions, the Node version, the lockfile digest and the migration count. Add `--test-output <file>` with a saved `pnpm test` log and `--artifacts <dir>` to include the test counts and the checksums of the files in that directory. On a Mac, a folder with the disk image also gets a notarization line from Apple's `stapler`. I upload the manifest to the release as `release.json`, which the site reads.
 
+## Version 1.1.5
+
+[Version 1.1.5](https://github.com/rjk6831/crewkite/releases/tag/v1.1.5) is tagged at `8723aeaa`, the squash of [#269](https://github.com/rjk6831/crewkite/pull/269). I built the packages from `c35b3682`. Both commits have tree `f0f65f0e`. The [changelog](../CHANGELOG.md#115) covers project settings and Grok turns.
+
+The Apple silicon app and disk image are signed with Developer ID. Apple accepted both with no warnings. I checked both stapled tickets, Gatekeeper, strict signatures and the files in the mounted image.
+
+The x64 DEB took longer than the two minutes I allow for packing on three attempts. I kept the limit and set zstd to level 9. The x64 download grew by about 19 MB over 1.1.4. The four Linux packages are unsigned.
+
+| Asset | Bytes | SHA-256 |
+|-------|-------|---------|
+| CrewKite-macOS-arm64.dmg | 228,408,863 | `5c0136dd986430fe7a0c550358eef4f55095bdd1acaa830d9253e520cffbae55` |
+| crewkite.aarch64.rpm | 204,672,841 | `4a3b686988cadfb990aee70132c2216af76e95f59a5852af8f93d0ed916a8633` |
+| crewkite.x86_64.rpm | 204,906,125 | `f4c4e99eb528d0906ec1a3018462378b1bd5817b6be1ce0a5e70858add6d6c98` |
+| crewkite_amd64.deb | 173,844,950 | `c8b4063e102a4fc1a8d649e119b2f73a1132e67efbea8f189b649269a80d5193` |
+| crewkite_arm64.deb | 174,985,954 | `89aa3a6e048f510532dc0fc94e0adbff0c5b8cfbd3f1624b2b09cb925a65d5b7` |
+
+I downloaded all five installers, `SHA256SUMS` and `release.json` without signing in. All seven sizes and SHA-256 digests matched.
+
+[CI](https://github.com/rjk6831/crewkite/actions/runs/52770671542) passed all 11 jobs. On Apple silicon, `pnpm verify` reported 1,675 passed and eight skipped. Both desktop tests passed. The receipt kept the counts but missed the file names in the test output. I matched the completion lines to all 317 tracked test files. Each finished once.
+
+The native Linux package run passed all nine jobs. On each architecture 1,658 tests passed and 21 were skipped. The installed app opened twice on Ubuntu x64 and arm64 under an ordinary account. All four renderer records showed the sandbox and context isolation on and Node integration off. I checked the RPMs in Fedora containers. I have yet to run the Fedora desktop.
+
+I opened separate 1.1.2 and 1.1.4 homes with the signed Mac app. Drafts survived both upgrades and two restarts. From 1.1.2 the database moved from schema 39 to 40. The older controller and CLI refused the upgraded home. I reopened the manual and automatic backups separately with 1.1.2. From 1.1.4 there was no migration. CLI JSON stayed at version 28. I used scripted provider replies. I have yet to run these packages overnight with live providers.
+
 ## Version 1.1.4
 
 [Version 1.1.4](https://github.com/rjk6831/crewkite/releases/tag/v1.1.4) is tagged `v1.1.4` at `553667ef`, the squash of #266. I built the packages from `af0c99e6`. Both commits have tree `e7dbd5cf`. I included the 1.1.3 candidate from #265 in this release. There was no separate 1.1.3 download. The [changelog](../CHANGELOG.md#114) lists the changes.
