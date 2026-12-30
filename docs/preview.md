@@ -38,17 +38,17 @@ Installed data lives outside the application under the [platform state root](dis
 
 ## Upgrade from 1.1.4
 
-Quit CrewKite and its controller and back up the [platform state root](distribution.md#installed-distribution-in-progress). Open the 1.1.5 candidate on the same home. Both versions use schema 40 and CLI JSON version 28. No database migration runs between them.
+Quit CrewKite and its controller and back up the [platform state root](distribution.md#installed-distribution-in-progress). Install 1.1.5 and open it on the same home. Both versions use schema 40 and CLI JSON version 28. No database migration runs between them.
 
 Review the list of files before you answer a new question about project settings. A saved answer can still apply when the same files and contents match on that provider and sign-in. A script can call other code that the list does not cover.
 
 ## Upgrade from a local build of the 1.1.3 candidate
 
-Quit CrewKite and its controller, install 1.1.4 and open the same home. The final candidate and 1.1.4 use schema 40 and CLI JSON version 28. No migration runs between them. An older card can say No result recorded if the candidate saved no result for a check. A finished slice has no Run button.
+Quit CrewKite and its controller, install 1.1.5 and open the same home. The final candidate and 1.1.5 use schema 40 and CLI JSON version 28. No migration runs between them. An older card can say No result recorded if the candidate saved no result for a check. A finished slice has no Run button.
 
 ## Upgrade from 1.1.2
 
-Quit CrewKite and its controller. Back up the [platform state root](distribution.md#installed-distribution-in-progress), then install 1.1.4 and open it on the same home. On first open 1.1.4 moves the database from schema 39 to 40. The controller first saves `state.sqlite.before-v39.sqlite` beside `state.sqlite`, using a numbered name if the file already exists.
+Quit CrewKite and its controller. Back up the [platform state root](distribution.md#installed-distribution-in-progress), then install 1.1.5 and open it on the same home. You can skip 1.1.4. On first open 1.1.5 moves the database from schema 39 to 40. The controller first saves `state.sqlite.before-v39.sqlite` beside `state.sqlite`, using a numbered name if the file already exists.
 
 From then on 1.1.2 and earlier refuse this home with "The database needs a newer controller." and change nothing in it. They could not read a turn that CrewKite held back while I was away. If you go back, open the older app on a separate copy of the backup from before the upgrade. Work done after the upgrade stays in the newer home.
 
@@ -56,7 +56,7 @@ From then on 1.1.2 and earlier refuse this home with "The database needs a newer
 
 ## Upgrade from 1.1.1
 
-For 1.1.4, [follow the steps above](#upgrade-from-112). For 1.1.2, quit CrewKite and its controller, then install the 1.1.2 package for your platform and open it on the same home. The database stays at schema 39, so nothing is migrated and no copy is saved. Back up the [platform state root](distribution.md#installed-distribution-in-progress) first if you want a way back.
+For 1.1.5, [follow the steps above](#upgrade-from-112). For 1.1.2, quit CrewKite and its controller, then install the 1.1.2 package for your platform and open it on the same home. The database stays at schema 39, so nothing is migrated and no copy is saved. Back up the [platform state root](distribution.md#installed-distribution-in-progress) first if you want a way back.
 
 [CLI JSON lines](../apps/cli/README.md) move to version 27, because a permission ask can now have `away` as its answer. Check that the 1.1.1 controller has ended. A controller that still runs keeps serving the new app, and you stay on the old behavior until it stops.
 
@@ -64,17 +64,17 @@ Version 1.1.2 ignored the project's own `.codex` settings and kept its `AGENTS.m
 
 ## Upgrade from 1.1.0
 
-For 1.1.4, [follow the steps for 1.1.2](#upgrade-from-112). For an upgrade to 1.1.2, follow the steps from 1.1.1. Both 1.1.0 and 1.1.1 used schema 39 and CLI JSON version 26.
+For 1.1.5, [follow the steps for 1.1.2](#upgrade-from-112). For an upgrade to 1.1.2, follow the steps from 1.1.1. Both 1.1.0 and 1.1.1 used schema 39 and CLI JSON version 26.
 
 ## Upgrade from 1.0.0
 
-You can go straight from 1.0.0 to 1.1.4.
+You can go straight from 1.0.0 to 1.1.5.
 
 Quit CrewKite and its controller. Back up the [platform state root](distribution.md#installed-distribution-in-progress) before opening the new version. Keep the original backup if you need to return to 1.0.0.
 
-On first open, 1.1.4 moves the database from schema 34 to 40. If you install 1.1.0, 1.1.1 or 1.1.2, it moves to 39. The controller first saves `state.sqlite.before-v34.sqlite` beside `state.sqlite`, using a numbered name if the file already exists. An old thread without an account set uses Set 1. Check its selected account before sending. If you go back to 1.0.0, use a separate copy of the pre-upgrade home. Changes made after the upgrade stay in the newer home.
+On first open, 1.1.5 and 1.1.4 move the database from schema 34 to 40. If you install 1.1.0, 1.1.1 or 1.1.2, it moves to 39. The controller first saves `state.sqlite.before-v34.sqlite` beside `state.sqlite`, using a numbered name if the file already exists. An old thread without an account set uses Set 1. Check its selected account before sending. If you go back to 1.0.0, use a separate copy of the pre-upgrade home. Changes made after the upgrade stay in the newer home.
 
-Scripts reading [CLI JSON lines](../apps/cli/README.md) need version 28 for 1.1.4, version 27 for 1.1.2, version 26 for 1.1.1 and 1.1.0, and version 21 for 1.0.0.
+Scripts reading [CLI JSON lines](../apps/cli/README.md) need version 28 for 1.1.5 and 1.1.4, version 27 for 1.1.2, version 26 for 1.1.1 and 1.1.0, and version 21 for 1.0.0.
 
 ## Upgrade from 0.4.0
 

@@ -2,7 +2,7 @@
 
 This file lists what changed in each release, newest first. A release is tagged `v` followed by its version. See [releases](docs/releases.md).
 
-## 1.1.5 (candidate)
+## 1.1.5
 
 - The project settings question follows a named script from the folder where the client will start it. A name can include spaces. If CrewKite cannot identify the folder, the saved answer cannot cover that file. Check what the script calls too. [Provider settings](docs/providers.md) lists the limits.
 - A Grok turn records its last tool result even when the first notice says the step finished. If a follow-up fails, the usage card keeps the tokens already reported for the earlier reply.
